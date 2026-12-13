@@ -33,7 +33,9 @@ fun HistoryScreen() {
     val events by produceState<List<Event>?>(null, version, serverFilter) {
         value = withContext(Dispatchers.IO) { runCatching { HistoryDb.get(ctx).list(2000, serverFilter) }.getOrDefault(emptyList()) }
     }
-    val outages = remember(events) { events?.let { Outages.from(it) } }
+    val outages = remember(events, servers) {
+        events?.let { ev -> Outages.from(ev) { id, t -> servers.any { s -> s.id == id && s.targets().any { it.label == t } } } }
+    }
 
     // Names for the filter: current servers plus any server that only exists in history.
     val names = remember(servers, events) {

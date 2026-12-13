@@ -139,6 +139,10 @@ object Checker {
     private fun resolveAll(host: String, network: Network?): List<InetAddress> =
         (network?.getAllByName(host) ?: InetAddress.getAllByName(host)).toList()
 
+    /** For UDP, which cannot detect a broken route by connecting: prefer IPv4, which almost always works. */
+    private fun resolveForUdp(host: String, network: Network?): InetAddress =
+        resolveAll(host, network).let { all -> all.firstOrNull { it !is Inet6Address } ?: all.first() }
+
     /**
      * A connected TCP socket on the right network. Tries each address of the host in turn
      * (IPv6 and IPv4), like a browser, so one broken address family does not mean "down".
@@ -150,10 +154,12 @@ object Checker {
         for ((i, address) in addresses.withIndex()) {
             val left = ((deadline - System.nanoTime()) / 1_000_000).toInt()
             if (left <= 0 && i > 0) break
+            // With several addresses, the first may use only half the time, so the next one still gets a try.
+            val budget = if (i == 0 && addresses.size > 1) timeoutMs / 2 else left
             val socket = Socket()
             try {
                 network?.bindSocket(socket)
-                socket.connect(InetSocketAddress(address, port), left.coerceAtLeast(500))
+                socket.connect(InetSocketAddress(address, port), budget.coerceAtLeast(500))
                 socket.soTimeout = timeoutMs
                 return socket
             } catch (e: Exception) {
@@ -189,7 +195,7 @@ object Checker {
      * up unless the user asked for a reply ([Probe.expectReply]).
      */
     private fun udp(server: Server, probe: Probe, port: Int, timeoutMs: Int, network: Network?): CheckResult {
-        val address = resolveAll(server.host, network).first()
+        val address = resolveForUdp(server.host, network)
         DatagramSocket().use { ds ->
             network?.bindSocket(ds)
             ds.soTimeout = timeoutMs
@@ -300,7 +306,7 @@ object Checker {
         val name = probe.arg.ifEmpty { DEFAULT_DNS_NAME }
         val id = (0..0xFFFF).random()
         val query = Dns.query(id, name) ?: return result(server, probe, false, null, "Bad name")
-        val address = resolveAll(server.host, network).first()
+        val address = resolveForUdp(server.host, network)
         DatagramSocket().use { ds ->
             network?.bindSocket(ds)
             ds.connect(InetSocketAddress(address, port))

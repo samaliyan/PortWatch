@@ -14,13 +14,15 @@ enum class Health(val label: String) {
         }
 
         fun of(s: Server, results: Map<String, CheckResult>): Health {
-            val hs = s.targets().map { of(results[CheckResult.key(s.id, it)]) }
+            val all = s.targets().map { of(results[CheckResult.key(s.id, it)]) }
+            // A check skipped on purpose (ping while a VPN is on) does not hide the others.
+            val hs = all.filter { it != Paused }
             return when {
-                hs.isEmpty() -> Unknown
+                all.isEmpty() -> Unknown
+                hs.isEmpty() -> Paused
                 Down in hs -> Down
                 Warn in hs -> Warn
                 hs.all { it == Up } -> Up
-                Paused in hs -> Paused
                 else -> Unknown
             }
         }

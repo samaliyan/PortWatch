@@ -39,9 +39,12 @@ fun DetailScreen(serverId: String, onBack: () -> Unit, onEdit: () -> Unit, onDel
         LaunchedEffect(Unit) { onBack() }
         return
     }
-    val outages by produceState(emptyList<Outage>(), serverId, historyVersion) {
+    val outages by produceState(emptyList<Outage>(), server, historyVersion) {
         value = withContext(Dispatchers.IO) {
-            runCatching { Outages.from(HistoryDb.get(ctx).list(500, serverId)) }.getOrDefault(emptyList())
+            runCatching {
+                val labels = server.targets().map { it.label }.toSet()
+                Outages.from(HistoryDb.get(ctx).list(500, serverId)) { _, t -> t in labels }
+            }.getOrDefault(emptyList())
         }.take(20)
     }
     val health = Health.of(server, results)

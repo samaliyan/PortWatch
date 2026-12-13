@@ -56,7 +56,14 @@ fun SettingsScreen(onShowUpdate: () -> Unit) {
                 try {
                     val json = JSONObject().put("app", "PortWatch").put("format", 1)
                         .put("servers", org.json.JSONArray(ServerJson.encode(Store.servers())))
-                    ctx.contentResolver.openOutputStream(uri, "wt")?.use { it.write(json.toString(2).toByteArray()) } != null
+                    val bytes = json.toString(2).toByteArray()
+                    // "wt" truncates an existing file; some providers (Drive) only accept "w".
+                    val out = try {
+                        ctx.contentResolver.openOutputStream(uri, "wt")
+                    } catch (_: Exception) {
+                        ctx.contentResolver.openOutputStream(uri, "w")
+                    }
+                    out?.use { it.write(bytes) } != null
                 } catch (_: Exception) {
                     false
                 }

@@ -89,8 +89,8 @@ fun EditorScreen(serverId: String?, onClose: () -> Unit, onSaved: (Server) -> Un
         val updated = if (list.any { it.id == s.id }) list.map { if (it.id == s.id) s else it }
         else if (initial == null) list + s
         else { onClose(); return }
-        if (initial != null) Engine.serverEdited(ctx, initial, s)
         Store.saveServers(ctx, updated)
+        if (initial != null) Engine.serverEdited(ctx, initial, s)
         onSaved(s)
     }
 

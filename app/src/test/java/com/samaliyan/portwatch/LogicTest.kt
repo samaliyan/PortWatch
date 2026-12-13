@@ -194,7 +194,10 @@ class HealthTest {
         assertEquals(Health.Up, Health.of(s, map(r(ping, true), r(ssh, true))))
         assertEquals(Health.Down, Health.of(s, map(r(ping, true), r(ssh, false))))
         assertEquals(Health.Warn, Health.of(s, map(r(ping, true), r(ssh, true, warn = true))))
-        assertEquals(Health.Paused, Health.of(s, map(r(ping, true, skipped = true), r(ssh, true))))
+        // Ping skipped (VPN on) must not hide that the port is up.
+        assertEquals(Health.Up, Health.of(s, map(r(ping, true, skipped = true), r(ssh, true))))
+        assertEquals(Health.Down, Health.of(s, map(r(ping, true, skipped = true), r(ssh, false))))
+        assertEquals(Health.Paused, Health.of(s, map(r(ping, true, skipped = true), r(ssh, true, skipped = true))))
         assertEquals(Health.Unknown, Health.of(s, map(r(ping, true))))
     }
 
@@ -235,6 +238,8 @@ class FormatTest {
         assertEquals("Port 22", o[0].target)
         assertNull(o[0].end) // ongoing
         assertEquals(200L, o[1].end)
+        // The check was removed while down: no "ongoing" outage forever.
+        assertEquals(1, Outages.from(ev) { _, t -> t != "Port 22" }.size)
     }
 
     @Test fun versions() {

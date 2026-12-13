@@ -65,8 +65,12 @@ data class Outage(
 )
 
 object Outages {
-    /** Builds outages from events (any order). Newest first; ongoing ones keep end = null. */
-    fun from(events: List<Event>): List<Outage> {
+    /**
+     * Builds outages from events (any order). Newest first; ongoing ones keep end = null.
+     * An unfinished outage of a check that no longer exists ([alive] is false) is left out:
+     * it can never end, so it would show as "down" forever.
+     */
+    fun from(events: List<Event>, alive: (serverId: String, target: String) -> Boolean = { _, _ -> true }): List<Outage> {
         val open = HashMap<String, Event>()
         val out = ArrayList<Outage>()
         for (e in events.sortedBy { it.time }) {
@@ -77,7 +81,8 @@ object Outages {
                 open.remove(k)?.let { d -> out += Outage(d.serverId, e.serverName, d.target, d.time, e.time, d.detail) }
             }
         }
-        open.values.forEach { d -> out += Outage(d.serverId, d.serverName, d.target, d.time, null, d.detail) }
+        open.values.filter { alive(it.serverId, it.target) }
+            .forEach { d -> out += Outage(d.serverId, d.serverName, d.target, d.time, null, d.detail) }
         return out.sortedByDescending { it.start }
     }
 }

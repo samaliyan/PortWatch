@@ -115,7 +115,7 @@ fun ServersScreen(
                             )
                         }
                     }
-                    items(sortForDisplay(servers, results), key = { it.id }) { s ->
+                    items(sortForDisplay(servers, results), key = { "s:" + it.id }) { s ->
                         ServerCard(
                             server = s,
                             results = results,

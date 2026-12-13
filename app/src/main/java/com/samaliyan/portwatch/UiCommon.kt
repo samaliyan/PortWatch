@@ -205,7 +205,7 @@ fun NoticeCard(
 
 fun isIgnoringBattery(ctx: Context): Boolean = try {
     ctx.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(ctx.packageName) ?: true
-} catch (_: Exception) {
+} catch (_: Throwable) {
     true // Unknown: do not show a false warning.
 }
 

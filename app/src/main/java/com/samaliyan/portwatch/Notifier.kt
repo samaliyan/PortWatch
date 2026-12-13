@@ -53,7 +53,7 @@ object Notifier {
         val nmc = NotificationManagerCompat.from(ctx)
         val ch = ctx.getSystemService(NotificationManager::class.java)?.getNotificationChannel(CH_ALERTS)
         nmc.areNotificationsEnabled() && (ch == null || ch.importance != NotificationManager.IMPORTANCE_NONE)
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
         true // Unknown: do not show a false warning.
     }
 
@@ -97,13 +97,13 @@ object Notifier {
             .setShowWhen(false)
             .setContentIntent(openApp(ctx))
             .addAction(0, "Check now", serviceAction(ctx, 2, MonitorService.ACTION_KICK))
-            .addAction(0, "Stop", serviceAction(ctx, 1, MonitorService.ACTION_STOP))
+            .addAction(0, "Stop", serviceAction(ctx, 1, MonitorService.ACTION_STOP_USER))
             .build()
     }
 
     @SuppressLint("MissingPermission")
     fun refreshMonitor(ctx: Context) {
-        if (!canPost(ctx)) return
+        if (!MonitorService.running || !canPost(ctx)) return
         try {
             NotificationManagerCompat.from(ctx).notify(MONITOR_ID, monitorNotification(ctx))
         } catch (_: Exception) {

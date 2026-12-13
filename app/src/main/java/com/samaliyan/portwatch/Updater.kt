@@ -200,8 +200,10 @@ object Updater {
     /** Refuses an APK that is not PortWatch, not newer, or signed by someone else. */
     private fun verifyApk(ctx: Context, apk: File) {
         val pm = ctx.packageManager
+        // On Android 9-12 an APK file's certificates are only read with GET_SIGNATURES, so ask for both.
         @Suppress("DEPRECATION")
-        val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+        val flags = PackageManager.GET_SIGNATURES or
+            (if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else 0)
         val archive = pm.getPackageArchiveInfo(apk.path, flags) ?: throw IOException("Not a valid app file")
         if (archive.packageName != ctx.packageName) throw IOException("Wrong app in download")
         val installed = pm.getPackageInfo(ctx.packageName, flags)
@@ -220,19 +222,28 @@ object Updater {
 
     @Suppress("DEPRECATION")
     private fun signers(p: PackageInfo): Set<String> {
-        val sigs = if (Build.VERSION.SDK_INT >= 28) {
-            val si = p.signingInfo ?: return emptySet()
-            if (si.hasMultipleSigners()) si.apkContentsSigners else si.signingCertificateHistory
-        } else p.signatures
+        val si = if (Build.VERSION.SDK_INT >= 28) p.signingInfo else null
+        val sigs = when {
+            si == null -> p.signatures
+            si.hasMultipleSigners() -> si.apkContentsSigners
+            else -> si.signingCertificateHistory
+        }
         return sigs.orEmpty().map { s ->
             MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
         }.toSet()
     }
 
-    /** Deletes leftover downloads (the update was installed, or abandoned). */
+    /**
+     * Deletes leftover downloads that are no longer newer than this app (installed or outdated).
+     * A newer verified APK is kept, so it survives Android restarting the app while the user
+     * allows installs, and the update can be installed without downloading again.
+     */
     fun cleanup(ctx: Context) {
         if (download.value is DownloadState.Running) return
-        File(ctx.cacheDir, "updates").listFiles()?.forEach { it.delete() }
+        File(ctx.cacheDir, "updates").listFiles()?.forEach { f ->
+            val v = f.name.removePrefix("PortWatch-").removeSuffix(".apk")
+            if (!f.name.startsWith("PortWatch-") || !isNewer(v, currentVersion)) f.delete()
+        }
     }
 
     /** True if Android lets PortWatch open the installer; otherwise the user must allow it first. */

@@ -99,20 +99,19 @@ fun App() {
         val index = before.indexOfFirst { it.id == s.id }
         if (index < 0) return
         val after = before.filter { it.id != s.id }
+        val wasMonitoring = Live.monitoring.value
+        // Clean up right away; Undo simply adds the server back and checks it again.
         Store.saveServers(ctx, after)
-        if (after.isEmpty() && Live.monitoring.value) MonitorService.stop(ctx)
+        Engine.serverDeleted(ctx, s)
+        if (after.isEmpty() && wasMonitoring) MonitorService.stop(ctx)
         scope.launch {
-            var undone = false
-            try {
-                val r = snackbar.showSnackbar("Deleted ${s.name}", actionLabel = "Undo", duration = SnackbarDuration.Long)
-                if (r == SnackbarResult.ActionPerformed && Store.servers().none { it.id == s.id }) {
-                    val list = Store.servers().toMutableList()
-                    list.add(index.coerceAtMost(list.size), s)
-                    Store.saveServers(ctx, list)
-                    undone = true
-                }
-            } finally {
-                if (!undone) Engine.serverDeleted(ctx, s)
+            val r = snackbar.showSnackbar("Deleted ${s.name}", actionLabel = "Undo", duration = SnackbarDuration.Long)
+            if (r == SnackbarResult.ActionPerformed && Store.servers().none { it.id == s.id }) {
+                val list = Store.servers().toMutableList()
+                list.add(index.coerceAtMost(list.size), s)
+                Store.saveServers(ctx, list)
+                if (wasMonitoring && !Live.monitoring.value) MonitorService.start(ctx)
+                Engine.checkNow(ctx, s.id)
             }
         }
     }
@@ -235,7 +234,7 @@ fun rememberMonitorToggle(): (Boolean) -> Unit {
 fun UpdateDialog(info: UpdateInfo, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     val state by Updater.download.collectAsState()
-    var installTried by remember { mutableStateOf(false) }
+    var installTried by rememberSaveable { mutableStateOf(false) }
 
     // After the user allows installs from PortWatch, come back and install right away.
     val allowLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {

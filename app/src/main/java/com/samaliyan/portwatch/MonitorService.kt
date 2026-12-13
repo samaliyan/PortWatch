@@ -41,22 +41,17 @@ class MonitorService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // Every start must call startForeground, even a stop request, or Android kills the app.
         if (!goForeground()) {
-            stopSelf()
+            stopSelf(startId)
             return START_NOT_STICKY
         }
-        when (intent?.action) {
-            ACTION_STOP -> {
-                Store.setMonitoring(this, false)
-                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-                stopSelf()
-                return START_NOT_STICKY
-            }
-            ACTION_KICK -> kick.trySend(Unit)
-        }
-        if (!Store.monitoring(this)) {
-            // Restarted by the system after the user turned monitoring off.
+        // The "Stop" button in the notification. A stop from the app has already saved the choice.
+        if (intent?.action == ACTION_STOP_USER) Store.setMonitoring(this, false)
+        if (intent?.action == ACTION_KICK) kick.trySend(Unit)
+        if (intent?.action == ACTION_STOP || intent?.action == ACTION_STOP_USER || !Store.monitoring(this)) {
+            // stopSelf(startId): a start that is already queued after this stop still wins.
+            stopLoop()
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            stopSelf(startId)
             return START_NOT_STICKY
         }
 
@@ -89,6 +84,7 @@ class MonitorService : Service() {
         Notifier.ensureChannels(this)
         val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
         ServiceCompat.startForeground(this, Notifier.MONITOR_ID, Notifier.monitorNotification(this), type)
+        running = true
         true
     } catch (_: Exception) {
         // Android 12+ refuses foreground starts from the background in some cases.
@@ -96,16 +92,28 @@ class MonitorService : Service() {
         false
     }
 
-    override fun onDestroy() {
+    private fun stopLoop() {
+        running = false
         loop?.cancel()
-        scope.cancel()
+        loop = null
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
+    }
+
+    override fun onDestroy() {
+        stopLoop()
+        scope.cancel()
         super.onDestroy()
     }
 
     companion object {
         const val ACTION_STOP = "com.samaliyan.portwatch.STOP"
+        const val ACTION_STOP_USER = "com.samaliyan.portwatch.STOP_USER"
+
+        /** True while the service is in the foreground and checking. */
+        @Volatile
+        var running = false
+            private set
         const val ACTION_KICK = "com.samaliyan.portwatch.KICK"
 
         fun start(ctx: Context) {

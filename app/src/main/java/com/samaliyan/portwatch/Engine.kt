@@ -26,6 +26,17 @@ object Engine {
     /** Blocking checks run here. Not a child of the round, so a stuck check can be abandoned. */
     private val probes = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /** How many requested checks are pending per server; [Live.checking] shows the ids. */
+    private val pending = HashMap<String, Int>()
+
+    private fun mark(ids: Set<String>, delta: Int) = synchronized(pending) {
+        ids.forEach { id ->
+            val n = (pending[id] ?: 0) + delta
+            if (n <= 0) pending.remove(id) else pending[id] = n
+        }
+        Live.checking.value = pending.keys.toSet()
+    }
+
     /** Starts a check from the UI. Survives leaving the screen. */
     fun checkNow(ctx: Context, serverId: String? = null): Job =
         AppScope.launch { check(ctx.applicationContext, serverId) }
@@ -35,11 +46,11 @@ object Engine {
         val app = ctx.applicationContext
         val wanted = Store.servers().filter { serverId == null || it.id == serverId }.map { it.id }.toSet()
         if (wanted.isEmpty()) return@withContext
-        Live.checking.update { it + wanted }
+        mark(wanted, +1)
         try {
             mutex.withLock { round(app, serverId) }
         } finally {
-            Live.checking.update { it - wanted }
+            mark(wanted, -1)
         }
     }
 
