@@ -218,7 +218,6 @@ fun EditorScreen(serverId: String?, onClose: () -> Unit, onSaved: (Server) -> Un
             )
             checks.forEachIndexed { i, c ->
                 ListItem(
-                    headlineContent = { Text(c.label) },
                     supportingContent = { Text(protoSummary(c), maxLines = 2) },
                     trailingContent = {
                         IconButton(onClick = { checksJson = encodeChecks(checks.filterIndexed { j, _ -> j != i }) }) {
@@ -226,7 +225,7 @@ fun EditorScreen(serverId: String?, onClose: () -> Unit, onSaved: (Server) -> Un
                         }
                     },
                     modifier = Modifier.clickable { editingCheck = i },
-                )
+                ) { Text(c.label) }
             }
             OutlinedButton(
                 onClick = { editingCheck = -1; formError = null },

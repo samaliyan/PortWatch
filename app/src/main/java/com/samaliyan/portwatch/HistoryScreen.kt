@@ -99,7 +99,6 @@ fun HistoryScreen() {
                                 val h = if (e.ok) Health.Up else Health.Down
                                 ListItem(
                                     leadingContent = { StatusIcon(h, 22.dp) },
-                                    headlineContent = { Text("${e.serverName} · ${e.target}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                     supportingContent = {
                                         Text(
                                             if (e.ok) "Up · ${e.detail}" else "Down · ${e.detail}",
@@ -109,7 +108,7 @@ fun HistoryScreen() {
                                     trailingContent = {
                                         Text(Format.clockSec(e.time), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     },
-                                )
+                                ) { Text("${e.serverName} · ${e.target}", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                             }
                         }
                     }

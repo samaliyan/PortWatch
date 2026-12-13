@@ -102,7 +102,6 @@ fun DetailScreen(serverId: String, onBack: () -> Unit, onEdit: () -> Unit, onDel
                 val h = Health.of(r)
                 ListItem(
                     leadingContent = { StatusIcon(h, 22.dp) },
-                    headlineContent = { Text(t.label) },
                     supportingContent = {
                         Text(
                             when {
@@ -115,7 +114,7 @@ fun DetailScreen(serverId: String, onBack: () -> Unit, onEdit: () -> Unit, onDel
                     trailingContent = {
                         if (r != null && r.ok && r.ms != null) Text("${r.ms} ms", style = MaterialTheme.typography.labelLarge)
                     },
-                )
+                ) { Text(t.label) }
             }
             item { SectionTitle("Recent outages") }
             if (outages.isEmpty()) {
@@ -152,19 +151,18 @@ fun OutageRow(o: Outage, now: Long, showServer: Boolean) {
     val ongoing = o.end == null
     ListItem(
         leadingContent = { StatusIcon(if (ongoing) Health.Down else Health.Up, 22.dp) },
-        headlineContent = {
-            Text(
-                if (showServer) "${o.serverName} · ${o.target}" else o.target,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-        },
         supportingContent = {
             val text = if (ongoing) "Down since ${Format.clock(o.start)} · ${Format.duration(now - o.start)} · ${o.detail}"
-            else "Down ${Format.clock(o.start)} → ${Format.clock(o.end!!)} · ${Format.duration(o.end - o.start)} · ${o.detail}"
+            else "Down ${Format.clock(o.start)} → ${Format.clock(o.end)} · ${Format.duration(o.end - o.start)} · ${o.detail}"
             Text(text, color = if (ongoing) healthColor(Health.Down) else MaterialTheme.colorScheme.onSurfaceVariant)
         },
         trailingContent = {
             Text(Format.day(o.start, now), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         },
-    )
+    ) {
+        Text(
+            if (showServer) "${o.serverName} · ${o.target}" else o.target,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+    }
 }

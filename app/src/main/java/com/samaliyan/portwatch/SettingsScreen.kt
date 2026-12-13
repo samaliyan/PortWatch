@@ -264,17 +264,15 @@ private fun Hint(text: String) {
 private fun StatusRow(title: String, text: String, ok: Boolean, action: String?, onAction: () -> Unit) {
     ListItem(
         leadingContent = { StatusIcon(if (ok) Health.Up else Health.Warn, 22.dp) },
-        headlineContent = { Text(title) },
         supportingContent = { Text(text) },
         trailingContent = { if (action != null) TextButton(onClick = onAction) { Text(action) } },
-    )
+    ) { Text(title) }
 }
 
 @Composable
 private fun ActionRow(title: String, text: String, onClick: () -> Unit) {
     ListItem(
-        headlineContent = { Text(title) },
         supportingContent = { Text(text) },
         modifier = Modifier.clickable(onClick = onClick),
-    )
+    ) { Text(title) }
 }
