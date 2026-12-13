@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="updates" path="updates/" />
+    <!-- Photo of a QR code taken with the camera app, read once and deleted. -->
+    <cache-path name="qr" path="qr/" />
 </paths>

@@ -16,8 +16,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -88,7 +93,11 @@ fun AppTheme(content: @Composable () -> Unit) {
         dark -> DarkScheme
         else -> LightScheme
     }
-    CompositionLocalProvider(LocalStatus provides if (dark) DarkStatus else LightStatus) {
+    CompositionLocalProvider(
+        LocalStatus provides if (dark) DarkStatus else LightStatus,
+        // Persian reads right to left; the system direction follows the phone, not the app's setting.
+        LocalLayoutDirection provides if (Lang.isFa) LayoutDirection.Rtl else LayoutDirection.Ltr,
+    ) {
         MaterialTheme(colorScheme = scheme, content = content)
     }
 }
@@ -186,14 +195,15 @@ fun NoticeCard(
     onAction: () -> Unit = {},
     onDismiss: (() -> Unit)? = null,
     title: String? = null,
+    modifier: Modifier = Modifier,
 ) {
-    Surface(color = container, contentColor = content, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
+    Surface(color = container, contentColor = content, shape = MaterialTheme.shapes.medium, modifier = modifier.fillMaxWidth()) {
         Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = if (action != null || onDismiss != null) 4.dp else 12.dp)) {
             if (title != null) Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(end = 8.dp))
             Text(text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(end = 8.dp))
             if (action != null || onDismiss != null) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    if (onDismiss != null) TextButton(onClick = onDismiss, colors = ButtonDefaults.textButtonColors(contentColor = content)) { Text("Dismiss") }
+                    if (onDismiss != null) TextButton(onClick = onDismiss, colors = ButtonDefaults.textButtonColors(contentColor = content)) { Text(t("Dismiss")) }
                     if (action != null) TextButton(onClick = onAction, colors = ButtonDefaults.textButtonColors(contentColor = content)) { Text(action) }
                 }
             }
@@ -227,5 +237,34 @@ fun safeStart(ctx: Context, intent: Intent) {
             ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")))
         } catch (_: Exception) {
         }
+    }
+}
+
+// ───────────────────────── Icons missing from the core set ─────────────────────────
+
+private fun icon(name: String, path: String): ImageVector =
+    ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
+        .addPath(pathData = addPathNodes(path), fill = SolidColor(Color.Black))
+        .build()
+
+object AppIcons {
+    /** Material "notifications off". */
+    val Muted: ImageVector by lazy {
+        icon(
+            "Muted",
+            "M20 18.69L7.84 6.14 5.27 3.49 4 4.76l2.8 2.8v.01c-.52.99-.8 2.16-.8 3.42v5l-2 2v1h13.73l2 2L21 19.72l-1-1.03z" +
+                "M12 22c1.11 0 2-.89 2-2h-4c0 1.11.89 2 2 2zm6-7.32V11c0-3.08-1.64-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5" +
+                "s-1.5.67-1.5 1.5v.68c-.15.03-.29.08-.42.12-.1.03-.2.07-.3.11h-.01c-.01 0-.01 0-.02.01-.23.09-.46.2-.68.31" +
+                " 0 0-.01 0-.01.01L18 14.68z",
+        )
+    }
+
+    /** Material "qr code". */
+    val Qr: ImageVector by lazy {
+        icon(
+            "Qr",
+            "M3 11h8V3H3v8zm2-6h4v4H5V5zM3 21h8v-8H3v8zm2-6h4v4H5v-4zM13 3v8h8V3h-8zm6 6h-4V5h4v4z" +
+                "M19 19h2v2h-2zM13 13h2v2h-2zM15 15h2v2h-2zM13 17h2v2h-2zM15 19h2v2h-2zM17 17h2v2h-2zM17 13h2v2h-2zM19 15h2v2h-2z",
+        )
     }
 }

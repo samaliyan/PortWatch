@@ -27,7 +27,7 @@ object Input {
 
     fun host(input: String): Parsed<Host> {
         var s = digits(input).trim()
-        if (s.isEmpty()) return Parsed.Error("Enter an IP address or hostname.")
+        if (s.isEmpty()) return Parsed.Error(t("Enter an IP address or hostname."))
         var scheme: String? = null
         val schemeMatch = Regex("^([A-Za-z][A-Za-z0-9+.-]*)://").find(s)
         if (schemeMatch != null) {
@@ -45,20 +45,20 @@ object Input {
         var port: Int? = null
         if (s.startsWith("[")) {
             val end = s.indexOf(']')
-            if (end < 0) return Parsed.Error("Missing ] in IPv6 address.")
+            if (end < 0) return Parsed.Error(t("Missing ] in IPv6 address."))
             val rest = s.substring(end + 1)
-            if (rest.startsWith(":")) port = rest.substring(1).toIntOrNull() ?: return Parsed.Error("Bad port.")
-            else if (rest.isNotEmpty()) return Parsed.Error("Not a valid address.")
+            if (rest.startsWith(":")) port = rest.substring(1).toIntOrNull() ?: return Parsed.Error(t("Bad port."))
+            else if (rest.isNotEmpty()) return Parsed.Error(t("Not a valid address."))
             s = s.substring(1, end)
         } else if (s.count { it == ':' } == 1) {
-            port = s.substringAfter(':').toIntOrNull() ?: return Parsed.Error("Bad port.")
+            port = s.substringAfter(':').toIntOrNull() ?: return Parsed.Error(t("Bad port."))
             s = s.substringBefore(':')
         }
-        if (port != null && port !in 1..65535) return Parsed.Error("Port must be from 1 to 65535.")
+        if (port != null && port !in 1..65535) return Parsed.Error(t("Port must be from 1 to 65535."))
         s = s.trimEnd('.')
-        if (s.isEmpty()) return Parsed.Error("Enter an IP address or hostname.")
+        if (s.isEmpty()) return Parsed.Error(t("Enter an IP address or hostname."))
         if (!isIpv4(s) && !isIpv6(s) && !isHostname(s)) {
-            return Parsed.Error("Not a valid IP address or hostname.")
+            return Parsed.Error(t("Not a valid IP address or hostname."))
         }
         return Parsed.Ok(Host(s.lowercase(), port, scheme, path))
     }
@@ -100,7 +100,7 @@ object Input {
         val out = ArrayList<Int>()
         for (p in parts) {
             val n = p.toIntOrNull()
-            if (n == null || n !in 1..65535) return Parsed.Error("\"$p\" is not a port (1–65535).")
+            if (n == null || n !in 1..65535) return Parsed.Error(t("\"%s\" is not a port (1–65535).", p))
             if (n !in out) out += n
         }
         return Parsed.Ok(out)
@@ -112,19 +112,67 @@ object Input {
     fun dnsName(text: String): Parsed<String> {
         val s = text.trim().trimEnd('.')
         if (s.isEmpty()) return Parsed.Ok("")
-        if (s.length > 253) return Parsed.Error("Name is too long.")
+        if (s.length > 253) return Parsed.Error(t("Name is too long."))
         val ok = s.split('.').all { l ->
             l.isNotEmpty() && l.length <= 63 &&
                 l.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' || it == '_' || it == '*' }
         }
-        return if (ok) Parsed.Ok(s.lowercase()) else Parsed.Error("Use a name like example.com (ASCII only).")
+        return if (ok) Parsed.Ok(s.lowercase()) else Parsed.Error(t("Use a name like example.com (ASCII only)."))
     }
 
     /** URL path for HTTP checks: "" for "/", always starts with "/", no spaces. */
     fun path(text: String): Parsed<String> {
         val s = text.trim()
         if (s.isEmpty() || s == "/") return Parsed.Ok("")
-        if (s.any { it.isWhitespace() }) return Parsed.Error("No spaces in the path.")
+        if (s.any { it.isWhitespace() }) return Parsed.Error(t("No spaces in the path."))
         return Parsed.Ok(if (s.startsWith("/")) s else "/$s")
+    }
+
+    /** "Name: value" lines for HTTP checks. Empty lines are ignored. */
+    fun headers(text: String): Parsed<String> {
+        val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        for (l in lines) {
+            val i = l.indexOf(':')
+            val name = if (i > 0) l.substring(0, i).trim() else ""
+            if (name.isEmpty() || !name.all { it.code in 33..126 && it != ':' }) {
+                return Parsed.Error(t("Each header line needs the form Name: value"))
+            }
+            if (l.any { it == '\r' || it.code < 32 && it != '\t' }) return Parsed.Error(t("Each header line needs the form Name: value"))
+        }
+        return Parsed.Ok(lines.joinToString("\n"))
+    }
+
+    /** Header text saved by [headers], as name/value pairs. */
+    fun headerLines(text: String): List<Pair<String, String>> = text.lines().mapNotNull { l ->
+        val i = l.indexOf(':')
+        if (i <= 0) null else l.substring(0, i).trim() to l.substring(i + 1).trim()
+    }
+
+    /** "1.1.1.1:443, example.com" → hosts with ports (443 when not given). */
+    fun hostPorts(text: String): Parsed<List<Pair<String, Int>>> {
+        val parts = digits(text).split(',', '،', ' ', ';', '\n', '\t').map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return Parsed.Error(t("Enter at least one host."))
+        val out = ArrayList<Pair<String, Int>>()
+        for (p in parts) {
+            val h = host(p) as? Parsed.Ok<Host> ?: return Parsed.Error(t("\"%s\" is not a host or host:port.", p))
+            out += h.value.host to (h.value.port ?: 443)
+        }
+        return Parsed.Ok(out.distinct())
+    }
+
+    /** A status code for "expect exactly": empty = any normal status. */
+    fun status(text: String): Parsed<Int?> {
+        val s = digits(text).trim()
+        if (s.isEmpty()) return Parsed.Ok(null)
+        val n = s.toIntOrNull()?.takeIf { it in 100..599 } ?: return Parsed.Error(t("Status must be a number from 100 to 599."))
+        return Parsed.Ok(n)
+    }
+
+    /** Milliseconds for the "slow" warning: empty = off. */
+    fun millis(text: String): Parsed<Int?> {
+        val s = digits(text).trim()
+        if (s.isEmpty()) return Parsed.Ok(null)
+        val n = s.toIntOrNull()?.takeIf { it in 1..600_000 } ?: return Parsed.Error(t("Enter milliseconds, for example 1500."))
+        return Parsed.Ok(n)
     }
 }

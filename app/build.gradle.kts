@@ -18,8 +18,8 @@ android {
         applicationId = "com.samaliyan.portwatch"
         minSdk = 26
         targetSdk = 36
-        versionCode = 6
-        versionName = "1.4.0"
+        versionCode = 7
+        versionName = "1.5.0"
     }
 
     // Every release must be signed with the same key, or updates will not install over
@@ -74,6 +74,8 @@ dependencies {
     // No longer updated (last release 1.7.8), so pinned instead of taken from the BOM.
     implementation("androidx.compose.material:material-icons-core:1.7.8")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    // QR codes for sharing server lists (pure Java, no camera library needed).
+    implementation("com.google.zxing:core:3.5.4")
 
     testImplementation("junit:junit:4.13.2")
     // Real org.json for unit tests (the Android one is only a stub on the JVM).

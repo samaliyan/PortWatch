@@ -34,7 +34,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) handleIntent(intent)
         Updater.autoCheck(this)
-        setContent { AppTheme { App() } }
+        setContent {
+            // A new language rebuilds every screen, so all texts change at once.
+            val lang by Lang.setting.collectAsState()
+            key(lang) { AppTheme { App() } }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -44,6 +48,12 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIntent(intent: Intent?) {
         intent?.getStringExtra(Notifier.EXTRA_SERVER)?.let { Live.openServer.value = it }
+        // A shared server list (QR code or link). Never added without the user's confirmation.
+        val data = intent?.dataString
+        if (intent?.action == Intent.ACTION_VIEW && data != null && data.startsWith("portwatch:", ignoreCase = true)) {
+            val list = Share.decode(data)
+            if (list != null) Live.pendingImport.value = list else Live.notice.value = t("This link does not contain a server list.")
+        }
     }
 
     override fun onStart() {
@@ -64,7 +74,16 @@ object Resumed {
     val tick = MutableStateFlow(0)
 }
 
-enum class Tab(val title: String) { Servers("Servers"), History("History"), Settings("Settings") }
+enum class Tab {
+    Servers, History, Settings;
+
+    val title: String
+        get() = when (this) {
+            Servers -> t("Servers")
+            History -> t("History")
+            Settings -> t("Settings")
+        }
+}
 
 /** Simple saved back stack: "detail/<id>", "edit/<id>", "edit/new". Survives rotation and process death. */
 private fun push(stack: String, route: String) = if (stack.isEmpty()) route else "$stack\n$route"
@@ -80,6 +99,14 @@ fun App() {
     var showUpdate by rememberSaveable { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val openServer by Live.openServer.collectAsState()
+    val notice by Live.notice.collectAsState()
+    val pendingImport by Live.pendingImport.collectAsState()
+
+    LaunchedEffect(notice) {
+        val n = notice ?: return@LaunchedEffect
+        Live.notice.value = null
+        snackbar.showSnackbar(n)
+    }
 
     LaunchedEffect(openServer) {
         val id = openServer ?: return@LaunchedEffect
@@ -105,7 +132,7 @@ fun App() {
         Engine.serverDeleted(ctx, s)
         if (after.isEmpty() && wasMonitoring) MonitorService.stop(ctx)
         scope.launch {
-            val r = snackbar.showSnackbar("Deleted ${s.name}", actionLabel = "Undo", duration = SnackbarDuration.Long)
+            val r = snackbar.showSnackbar(t("Deleted %s", s.name), actionLabel = t("Undo"), duration = SnackbarDuration.Long)
             if (r == SnackbarResult.ActionPerformed && Store.servers().none { it.id == s.id }) {
                 val list = Store.servers().toMutableList()
                 list.add(index.coerceAtMost(list.size), s)
@@ -179,6 +206,40 @@ fun App() {
     val update by Live.update.collectAsState()
     val u = update
     if (showUpdate && u != null) UpdateDialog(u, onDismiss = { showUpdate = false })
+    pendingImport?.let { list -> ImportDialog(list) }
+}
+
+/** Confirms servers from a QR code or link before they are added. */
+@Composable
+fun ImportDialog(list: List<Server>) {
+    val ctx = LocalContext.current
+    AlertDialog(
+        onDismissRequest = { Live.pendingImport.value = null },
+        title = { Text(if (list.size == 1) t("Add this server?") else t("Add %d servers?", list.size)) },
+        text = {
+            Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                list.forEach { s ->
+                    Column {
+                        Text(s.name, style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            s.host + " · " + s.targets().joinToString(t(", ")) { Tr.label(it.label) },
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val added = Store.merge(ctx, list)
+                Live.pendingImport.value = null
+                Live.notice.value = if (added == list.size) t("Added %d server(s)", added)
+                else t("Added %d server(s), %d already here", added, list.size - added)
+                if (added > 0) Engine.checkNow(ctx)
+            }) { Text(t("Add")) }
+        },
+        dismissButton = { TextButton(onClick = { Live.pendingImport.value = null }) { Text(t("Cancel")) } },
+    )
 }
 
 // ───────────────────────── Monitoring switch with permission onboarding ─────────────────────────
@@ -205,17 +266,16 @@ fun rememberMonitorToggle(): (Boolean) -> Unit {
     if (askBattery) {
         AlertDialog(
             onDismissRequest = { askBattery = false },
-            title = { Text("Keep monitoring reliable") },
+            title = { Text(t("Keep monitoring reliable")) },
             text = {
                 Text(
-                    "Android may pause apps in the background to save battery, which can delay or stop checks. " +
-                        "Allow PortWatch to run without battery restrictions for on-time alerts."
+                    t("Android may pause apps in the background to save battery, which can delay or stop checks. Allow PortWatch to run without battery restrictions for on-time alerts.")
                 )
             },
             confirmButton = {
-                TextButton(onClick = { askBattery = false; safeStart(ctx, ignoreBatteryIntent(ctx)) }) { Text("Allow") }
+                TextButton(onClick = { askBattery = false; safeStart(ctx, ignoreBatteryIntent(ctx)) }) { Text(t("Allow")) }
             },
-            dismissButton = { TextButton(onClick = { askBattery = false }) { Text("Not now") } },
+            dismissButton = { TextButton(onClick = { askBattery = false }) { Text(t("Not now")) } },
         )
     }
 
@@ -257,10 +317,10 @@ fun UpdateDialog(info: UpdateInfo, onDismiss: () -> Unit) {
     val running = state is DownloadState.Running
     AlertDialog(
         onDismissRequest = { if (!running) onDismiss() },
-        title = { Text("Update to ${info.version}") },
+        title = { Text(t("Update to %s", info.version)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("You have version ${Updater.currentVersion}.", style = MaterialTheme.typography.bodyMedium)
+                Text(t("You have version %s.", Updater.currentVersion), style = MaterialTheme.typography.bodyMedium)
                 if (info.notes.isNotBlank()) {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -279,14 +339,14 @@ fun UpdateDialog(info: UpdateInfo, onDismiss: () -> Unit) {
                         if (s.progress < 0f) LinearProgressIndicator(Modifier.fillMaxWidth())
                         else LinearProgressIndicator(progress = { s.progress }, modifier = Modifier.fillMaxWidth())
                         Text(
-                            if (s.progress < 0f) "Downloading…" else "Downloading… ${(s.progress * 100).toInt()}%",
+                            if (s.progress < 0f) t("Downloading…") else t("Downloading… %d%%", (s.progress * 100).toInt()),
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
                     is DownloadState.Done -> Text(
-                        "Downloaded and verified.", style = MaterialTheme.typography.bodySmall, color = LocalStatus.current.up,
+                        t("Downloaded and verified."), style = MaterialTheme.typography.bodySmall, color = LocalStatus.current.up,
                     )
-                    is DownloadState.Failed -> Text(s.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    is DownloadState.Failed -> Text(Tr.detail(s.message), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     DownloadState.Idle -> {}
                 }
             }
@@ -301,9 +361,9 @@ fun UpdateDialog(info: UpdateInfo, onDismiss: () -> Unit) {
             ) {
                 Text(
                     when (s) {
-                        is DownloadState.Done -> "Install"
-                        is DownloadState.Failed -> "Retry"
-                        else -> "Update"
+                        is DownloadState.Done -> t("Install")
+                        is DownloadState.Failed -> t("Retry")
+                        else -> t("Update")
                     }
                 )
             }
@@ -315,9 +375,9 @@ fun UpdateDialog(info: UpdateInfo, onDismiss: () -> Unit) {
                         Store.setSkippedVersion(ctx, info.version)
                         Live.update.value = null
                         onDismiss()
-                    }) { Text("Skip") }
+                    }) { Text(t("Skip")) }
                 }
-                TextButton(enabled = !running, onClick = onDismiss) { Text("Later") }
+                TextButton(enabled = !running, onClick = onDismiss) { Text(t("Later")) }
             }
         },
     )

@@ -31,19 +31,19 @@ object Notifier {
     fun ensureChannels(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
-            NotificationChannel(CH_MONITOR, "Monitoring status", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "Shown while background monitoring is on"
+            NotificationChannel(CH_MONITOR, t("Monitoring status"), NotificationManager.IMPORTANCE_LOW).apply {
+                description = t("Shown while background monitoring is on")
             }
         )
         nm.createNotificationChannel(
-            NotificationChannel(CH_ALERTS, "Server alerts", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "A server goes down or comes back"
+            NotificationChannel(CH_ALERTS, t("Server alerts"), NotificationManager.IMPORTANCE_HIGH).apply {
+                description = t("A server goes down or comes back")
                 enableVibration(true)
             }
         )
         nm.createNotificationChannel(
-            NotificationChannel(CH_WARNINGS, "Warnings", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = "Certificates that expire soon, paused checks"
+            NotificationChannel(CH_WARNINGS, t("Warnings"), NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = t("Certificates that expire soon, slow responses, paused checks")
             }
         )
     }
@@ -78,16 +78,17 @@ object Notifier {
         val down = servers.filter { s ->
             s.targets().any { t -> results[CheckResult.key(s.id, t)]?.let { !it.ok && !it.skipped } == true }
         }
-        val every = "every " + Format.interval(Store.settings().intervalSec)
+        val every = t("every %s", Format.interval(Store.settings().intervalSec))
         val title = when {
-            servers.isEmpty() -> "Monitoring on · no servers"
-            Live.net.value == NetState.Blocked -> "Checks paused · VPN on"
-            Live.net.value == NetState.Offline -> "Checks paused · no network"
-            down.isEmpty() -> if (servers.size == 1) "Server up" else "All ${servers.size} servers up"
-            else -> "${down.size} of ${servers.size} down: " + down.joinToString(", ") { iso(it.name) }
+            servers.isEmpty() -> t("Monitoring on · no servers")
+            Live.net.value == NetState.Blocked -> t("Checks paused · VPN on")
+            Live.net.value == NetState.Offline -> t("Checks paused · no network")
+            Live.net.value == NetState.NoInternet -> t("No internet · failures not counted")
+            down.isEmpty() -> if (servers.size == 1) t("Server up") else t("All %d servers up", servers.size)
+            else -> t("%d of %d down: %s", down.size, servers.size, down.joinToString(t(", ")) { iso(it.name) })
         }
         val last = Live.lastRun.value
-        val text = if (last > 0) "Checked ${Format.clock(last)} · $every" else every
+        val text = if (last > 0) t("Checked %s · %s", Format.clock(last), every) else every
         return NotificationCompat.Builder(ctx, CH_MONITOR)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle(title)
@@ -96,8 +97,8 @@ object Notifier {
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .setContentIntent(openApp(ctx))
-            .addAction(0, "Check now", serviceAction(ctx, 2, MonitorService.ACTION_KICK))
-            .addAction(0, "Stop", serviceAction(ctx, 1, MonitorService.ACTION_STOP_USER))
+            .addAction(0, t("Check now"), serviceAction(ctx, 2, MonitorService.ACTION_KICK))
+            .addAction(0, t("Stop"), serviceAction(ctx, 1, MonitorService.ACTION_STOP_USER))
             .build()
     }
 
@@ -112,28 +113,30 @@ object Notifier {
 
     private fun serverNotifId(serverId: String) = ("server|$serverId").hashCode()
 
-    /** One alert per server, listing every check that is down. */
-    fun down(ctx: Context, s: Server, downs: List<CheckResult>) {
-        val text = downs.joinToString("\n") { "${it.target.label}: ${it.detail}" }
-        post(
-            ctx, serverNotifId(s.id), CH_ALERTS, "${iso(s.name)} is down", text,
-            NotificationCompat.PRIORITY_HIGH, s.id,
-        )
+    /**
+     * One alert per server, listing every check that is down. [downFor] is set for a reminder that it is
+     * still down. [silent]: quiet hours, no sound or vibration.
+     */
+    fun down(ctx: Context, s: Server, downs: List<CheckResult>, silent: Boolean = false, downFor: Long? = null) {
+        val text = downs.joinToString("\n") { "${Tr.label(it.target.label)}: ${Tr.detail(it.detail)}" }
+        val title = if (downFor != null) t("%s is still down (%s)", iso(s.name), Format.duration(downFor))
+        else t("%s is down", iso(s.name))
+        post(ctx, serverNotifId(s.id), CH_ALERTS, title, text, NotificationCompat.PRIORITY_HIGH, s.id, silent)
     }
 
-    fun up(ctx: Context, s: Server, ups: List<CheckResult>) {
-        val text = if (ups.size == 1) "${ups[0].target.label} is working again" else "All checks are working again"
-        post(ctx, serverNotifId(s.id), CH_ALERTS, "${iso(s.name)} is back", text, NotificationCompat.PRIORITY_DEFAULT, s.id)
+    fun up(ctx: Context, s: Server, ups: List<CheckResult>, silent: Boolean = false) {
+        val text = if (ups.size == 1) t("%s is working again", Tr.label(ups[0].target.label)) else t("All checks are working again")
+        post(ctx, serverNotifId(s.id), CH_ALERTS, t("%s is back", iso(s.name)), text, NotificationCompat.PRIORITY_DEFAULT, s.id, silent)
     }
 
-    fun warning(ctx: Context, r: CheckResult) = post(
+    fun warning(ctx: Context, r: CheckResult, silent: Boolean = false) = post(
         ctx, ("warn|" + r.key).hashCode(), CH_WARNINGS,
-        "${iso(r.serverName)}: ${r.target.label}", r.detail, NotificationCompat.PRIORITY_DEFAULT, r.serverId,
+        "${iso(r.serverName)}: ${Tr.label(r.target.label)}", Tr.detail(r.detail), NotificationCompat.PRIORITY_DEFAULT, r.serverId, silent,
     )
 
     fun paused(ctx: Context) = post(
-        ctx, PAUSED_ID, CH_WARNINGS, "Checks paused",
-        "A VPN is on and blocks direct checks. Turn it off or exclude PortWatch in the VPN app.",
+        ctx, PAUSED_ID, CH_WARNINGS, t("Checks paused"),
+        t("A VPN is on and blocks direct checks. Turn it off or exclude PortWatch in the VPN app."),
         NotificationCompat.PRIORITY_DEFAULT, null,
     )
 
@@ -145,9 +148,13 @@ object Notifier {
         ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
     @SuppressLint("MissingPermission")
-    private fun post(ctx: Context, id: Int, channel: String, title: String, text: String, priority: Int, serverId: String?) {
+    private fun post(
+        ctx: Context, id: Int, channel: String, title: String, text: String, priority: Int, serverId: String?,
+        silent: Boolean = false,
+    ) {
         if (!canPost(ctx)) return
         val n = NotificationCompat.Builder(ctx, channel)
+            .setSilent(silent)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle(title)
             .setContentText(text.lineSequence().first())

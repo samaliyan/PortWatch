@@ -39,6 +39,8 @@ enum class Proto(val id: String, val title: String, val defaultPort: Int?) {
  * [arg]: URL path for HTTP/HTTPS, name to look up for DNS; empty otherwise.
  * [insecure]: HTTPS/TLS accept any certificate (self-signed). Expiry is still reported.
  * [expectReply]: UDP counts silence as down.
+ * HTTP/HTTPS only: [keyword] must appear in the page, [expectStatus] is the only status that counts
+ * as up, [header] is sent with the request ("Name: value" lines), [slowMs] gives a warning when slower.
  */
 data class Probe(
     val proto: Proto,
@@ -46,6 +48,10 @@ data class Probe(
     val arg: String = "",
     val insecure: Boolean = false,
     val expectReply: Boolean = false,
+    val keyword: String = "",
+    val expectStatus: Int? = null,
+    val header: String = "",
+    val slowMs: Int? = null,
 ) {
     val isPing get() = proto == Proto.PING
 
@@ -70,6 +76,10 @@ data class Probe(
                 if (arg.isNotEmpty()) append(':').append(arg)
                 if (insecure) append("+k")
                 if (expectReply) append("+r")
+                expectStatus?.let { append("+c").append(it) }
+                slowMs?.let { append("+s").append(it) }
+                if (keyword.isNotEmpty()) append("+w").append(Integer.toHexString(keyword.hashCode()))
+                if (header.isNotEmpty()) append("+h").append(Integer.toHexString(header.hashCode()))
             }
         }
 
@@ -79,6 +89,10 @@ data class Probe(
         if (arg.isNotEmpty()) put("arg", arg)
         if (insecure) put("insecure", true)
         if (expectReply) put("expectReply", true)
+        if (keyword.isNotEmpty()) put("keyword", keyword)
+        expectStatus?.let { put("status", it) }
+        if (header.isNotEmpty()) put("header", header)
+        slowMs?.let { put("slowMs", it) }
     }
 
     companion object {
@@ -90,6 +104,10 @@ data class Probe(
                 proto, if (proto == Proto.PING) null else port, o.optString("arg", ""),
                 insecure = o.optBoolean("insecure", false),
                 expectReply = o.optBoolean("expectReply", false),
+                keyword = if (proto.hasPath) o.optString("keyword", "") else "",
+                expectStatus = if (proto.hasPath) o.optInt("status", 0).takeIf { it in 100..599 } else null,
+                header = if (proto.hasPath) o.optString("header", "") else "",
+                slowMs = if (proto.hasPath) o.optInt("slowMs", 0).takeIf { it > 0 } else null,
             )
         }
     }
@@ -104,7 +122,13 @@ data class Server(
     val ping: Boolean,
     /** Protocol checks: HTTP, HTTPS, DNS, UDP, SSH and the rest. */
     val checks: List<Probe> = emptyList(),
+    /** Optional group, for filtering the list. */
+    val group: String = "",
+    /** No alerts until this time (checks still run and are recorded). [MUTED_FOREVER] = until turned back on. */
+    val mutedUntil: Long = 0,
 ) {
+    fun isMuted(now: Long) = mutedUntil > now
+
     fun targets(): List<Probe> =
         (if (ping) listOf(Probe(Proto.PING)) else emptyList()) +
             ports.map { Probe(Proto.TCP, it) } +
@@ -117,6 +141,8 @@ data class Server(
         put("ports", JSONArray(ports))
         put("ping", ping)
         put("checks", JSONArray().apply { checks.forEach { put(it.toJson()) } })
+        if (group.isNotEmpty()) put("group", group)
+        if (mutedUntil > 0) put("mutedUntil", mutedUntil)
     }
 
     companion object {
@@ -134,8 +160,12 @@ data class Server(
                 ping = o.optBoolean("ping", true),
                 checks = (0 until c.length()).mapNotNull { i -> c.optJSONObject(i)?.let { Probe.fromJson(it) } }
                     .distinctBy { it.code },
+                group = o.optString("group").trim(),
+                mutedUntil = o.optLong("mutedUntil", 0L).coerceAtLeast(0L),
             )
         }
+
+        const val MUTED_FOREVER = Long.MAX_VALUE
     }
 }
 
@@ -151,6 +181,9 @@ data class CheckResult(
     val skipped: Boolean = false,
     /** Up, but needs attention soon (certificate about to expire). */
     val warn: Boolean = false,
+    /** Ping only: lost packets in percent, and jitter (mean deviation of the round trip). */
+    val loss: Int? = null,
+    val jitter: Long? = null,
 ) {
     val key get() = key(serverId, target)
 
@@ -164,6 +197,8 @@ data class CheckResult(
         put("time", time)
         if (skipped) put("skipped", true)
         if (warn) put("warn", true)
+        loss?.let { put("loss", it) }
+        jitter?.let { put("jitter", it) }
     }
 
     companion object {
@@ -181,6 +216,8 @@ data class CheckResult(
                 time = o.optLong("time"),
                 skipped = o.optBoolean("skipped", false),
                 warn = o.optBoolean("warn", false),
+                loss = if (o.has("loss")) o.optInt("loss") else null,
+                jitter = if (o.has("jitter")) o.optLong("jitter") else null,
             )
         }
     }
@@ -220,9 +257,40 @@ enum class NetState {
     Blocked,
     /** The phone has no network at all: checks are paused, nothing is reported down. */
     Offline,
+    /** Connected, but the internet test hosts do not answer either: failures are not blamed on the servers. */
+    NoInternet,
 }
 
-data class Settings(val intervalSec: Int, val timeoutMs: Int, val notifyRecovery: Boolean)
+data class Settings(
+    val intervalSec: Int,
+    val timeoutMs: Int,
+    val notifyRecovery: Boolean,
+    /** Alert only after this many failed rounds in a row. */
+    val failuresToAlert: Int = 1,
+    /** Alert again every this many minutes while a server stays down; 0 = never. */
+    val repeatMin: Int = 0,
+    /** Alerts arrive silently between [quietFrom] and [quietTo] (minutes after midnight). */
+    val quiet: Boolean = false,
+    val quietFrom: Int = 23 * 60,
+    val quietTo: Int = 7 * 60,
+    /** Before reporting a failure, check that the internet itself works ([internetHosts]). */
+    val internetCheck: Boolean = true,
+    val internetHosts: String = DEFAULT_INTERNET_HOSTS,
+) {
+    companion object {
+        const val DEFAULT_INTERNET_HOSTS = "1.1.1.1:443, 8.8.8.8:443, 9.9.9.9:443"
+    }
+}
+
+/** Where alerts are also sent. Kept apart from [Settings]: it holds a secret token and is never exported. */
+data class RemoteSettings(
+    val telegramToken: String = "",
+    val telegramChat: String = "",
+    val webhookUrl: String = "",
+) {
+    val telegramOn get() = telegramToken.isNotBlank() && telegramChat.isNotBlank()
+    val webhookOn get() = webhookUrl.isNotBlank()
+}
 
 /** Live state shared between the UI and the background service. */
 object Live {
@@ -242,6 +310,11 @@ object Live {
     val update = MutableStateFlow<UpdateInfo?>(null)
     /** Bumped when history rows are added or cleared. */
     val historyVersion = MutableStateFlow(0)
+    val remote = MutableStateFlow(RemoteSettings())
+    /** A short message to show once at the bottom of the screen (from a link, a widget...). */
+    val notice = MutableStateFlow<String?>(null)
+    /** Servers from a scanned QR code or link, waiting for the user to confirm the import. */
+    val pendingImport = MutableStateFlow<List<Server>?>(null)
 }
 
 /** Settings and server list, stored in SharedPreferences. */
@@ -257,14 +330,15 @@ object Store {
     @Synchronized
     fun init(ctx: Context) {
         val p = prefs(ctx)
+        Lang.setting.value = Language.of(p.getString("lang", null))
         val raw = p.getString("servers", null)
         val list = ServerJson.decode(raw)
         if (list.broken || list.lost > 0) {
             // Keep the original text so nothing is lost for good, even after the next save.
             p.edit().putString("servers_backup_${System.currentTimeMillis()}", raw).apply()
             Live.loadProblem.value =
-                if (list.broken) "The saved server list was damaged and could not be read. A copy was kept."
-                else "${list.lost} saved server(s) could not be read and were skipped. A copy was kept."
+                if (list.broken) t("The saved server list was damaged and could not be read. A copy was kept.")
+                else t("%d saved server(s) could not be read and were skipped. A copy was kept.", list.lost)
             if (!list.broken) p.edit().putString("servers", ServerJson.encode(list.servers)).apply()
         }
         Live.servers.value = list.servers
@@ -272,6 +346,18 @@ object Store {
             intervalSec = p.getInt("interval", 60).coerceIn(MIN_INTERVAL, MAX_INTERVAL),
             timeoutMs = p.getInt("timeout", 3000).coerceIn(TIMEOUT_RANGE),
             notifyRecovery = p.getBoolean("notifyRecovery", true),
+            failuresToAlert = p.getInt("failuresToAlert", 1).coerceIn(1, 10),
+            repeatMin = p.getInt("repeatMin", 0).coerceIn(0, 24 * 60),
+            quiet = p.getBoolean("quiet", false),
+            quietFrom = p.getInt("quietFrom", 23 * 60).coerceIn(0, 24 * 60 - 1),
+            quietTo = p.getInt("quietTo", 7 * 60).coerceIn(0, 24 * 60 - 1),
+            internetCheck = p.getBoolean("internetCheck", true),
+            internetHosts = p.getString("internetHosts", null) ?: Settings.DEFAULT_INTERNET_HOSTS,
+        )
+        Live.remote.value = RemoteSettings(
+            telegramToken = p.getString("tgToken", "") ?: "",
+            telegramChat = p.getString("tgChat", "") ?: "",
+            webhookUrl = p.getString("webhook", "") ?: "",
         )
         Live.monitoring.value = p.getBoolean("monitoring", false)
         Live.results.value = loadResults(ctx, list.servers)
@@ -284,6 +370,25 @@ object Store {
     fun saveServers(ctx: Context, list: List<Server>) {
         prefs(ctx).edit().putString("servers", ServerJson.encode(list)).apply()
         Live.servers.value = list
+        Widgets.update(ctx)
+    }
+
+    /**
+     * Adds servers from a file, QR code or link. Skips servers already here (same host and checks);
+     * gives a new id to one whose id is taken. Returns how many were added.
+     */
+    @Synchronized
+    fun merge(ctx: Context, incoming: List<Server>): Int {
+        val current = servers()
+        val same = { a: Server, b: Server -> a.host == b.host && a.targets().map { it.code } == b.targets().map { it.code } }
+        val added = ArrayList<Server>()
+        for (n in incoming) {
+            if ((current + added).any { same(it, n) }) continue
+            val fresh = n.copy(mutedUntil = 0)
+            added += if ((current + added).any { it.id == fresh.id }) fresh.copy(id = UUID.randomUUID().toString()) else fresh
+        }
+        if (added.isNotEmpty()) saveServers(ctx, current + added)
+        return added.size
     }
 
     fun settings(): Settings = Live.settings.value
@@ -293,13 +398,44 @@ object Store {
         val v = s.copy(
             intervalSec = s.intervalSec.coerceIn(MIN_INTERVAL, MAX_INTERVAL),
             timeoutMs = s.timeoutMs.coerceIn(TIMEOUT_RANGE),
+            failuresToAlert = s.failuresToAlert.coerceIn(1, 10),
+            repeatMin = s.repeatMin.coerceIn(0, 24 * 60),
+            quietFrom = s.quietFrom.coerceIn(0, 24 * 60 - 1),
+            quietTo = s.quietTo.coerceIn(0, 24 * 60 - 1),
         )
         prefs(ctx).edit()
             .putInt("interval", v.intervalSec)
             .putInt("timeout", v.timeoutMs)
             .putBoolean("notifyRecovery", v.notifyRecovery)
+            .putInt("failuresToAlert", v.failuresToAlert)
+            .putInt("repeatMin", v.repeatMin)
+            .putBoolean("quiet", v.quiet)
+            .putInt("quietFrom", v.quietFrom)
+            .putInt("quietTo", v.quietTo)
+            .putBoolean("internetCheck", v.internetCheck)
+            .putString("internetHosts", v.internetHosts)
             .apply()
         Live.settings.value = v
+    }
+
+    @Synchronized
+    fun saveRemote(ctx: Context, r: RemoteSettings) {
+        val v = r.copy(telegramToken = r.telegramToken.trim(), telegramChat = r.telegramChat.trim(), webhookUrl = r.webhookUrl.trim())
+        prefs(ctx).edit()
+            .putString("tgToken", v.telegramToken)
+            .putString("tgChat", v.telegramChat)
+            .putString("webhook", v.webhookUrl)
+            .apply()
+        Live.remote.value = v
+    }
+
+    fun setLanguage(ctx: Context, l: Language) {
+        prefs(ctx).edit().putString("lang", l.code).apply()
+        Lang.setting.value = l
+        // Channel names and the widget are drawn outside the app's screens.
+        Notifier.ensureChannels(ctx)
+        Widgets.update(ctx)
+        Notifier.refreshMonitor(ctx)
     }
 
     fun pausedNotified(ctx: Context) = prefs(ctx).getBoolean("pausedNotified", false)
@@ -309,6 +445,7 @@ object Store {
     fun setMonitoring(ctx: Context, v: Boolean) {
         prefs(ctx).edit().putBoolean("monitoring", v).apply()
         Live.monitoring.value = v
+        MonitorTile.requestUpdate(ctx.applicationContext)
     }
 
     fun setLastRun(ctx: Context, t: Long) {
@@ -334,13 +471,23 @@ object Store {
     fun lastWarn(ctx: Context, key: String) = states(ctx).getBoolean("$key#warn", false)
     fun setLastWarn(ctx: Context, key: String, v: Boolean) = states(ctx).edit().putBoolean("$key#warn", v).apply()
 
+    /** Failed rounds in a row for a check, and when the first of them happened. */
+    fun failures(ctx: Context, key: String) = states(ctx).getInt("$key#fails", 0)
+    fun failingSince(ctx: Context, key: String) = states(ctx).getLong("$key#since", 0L)
+    fun setFailures(ctx: Context, key: String, n: Int, since: Long) =
+        states(ctx).edit().putInt("$key#fails", n).putLong("$key#since", since).apply()
+
+    /** Last time an alert (first or repeated) was sent for a server. */
+    fun lastAlert(ctx: Context, serverId: String) = states(ctx).getLong("alert|$serverId", 0L)
+    fun setLastAlert(ctx: Context, serverId: String, t: Long) = states(ctx).edit().putLong("alert|$serverId", t).apply()
+
     /** Forgets saved state for the given keys (all keys of the server when [keys] is null). */
     fun forget(ctx: Context, serverId: String, keys: Set<String>? = null) {
         val s = states(ctx)
         val e = s.edit()
         s.all.keys.filter {
-            val base = it.removeSuffix("#warn")
-            base.startsWith("$serverId|") && (keys == null || base in keys)
+            val base = it.removeSuffix("#warn").removeSuffix("#fails").removeSuffix("#since")
+            (base.startsWith("$serverId|") && (keys == null || base in keys)) || (keys == null && it == "alert|$serverId")
         }.forEach { e.remove(it) }
         e.apply()
     }

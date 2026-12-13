@@ -48,6 +48,7 @@ fun EditorScreen(serverId: String?, onClose: () -> Unit, onSaved: (Server) -> Un
 
     // rememberSaveable: input survives rotation and the app being killed in the background.
     var name by rememberSaveable { mutableStateOf(initial?.name ?: "") }
+    var group by rememberSaveable { mutableStateOf(initial?.group ?: "") }
     var host by rememberSaveable { mutableStateOf(initial?.host ?: "") }
     var ping by rememberSaveable { mutableStateOf(initial?.ping ?: true) }
     var portsText by rememberSaveable { mutableStateOf(initial?.ports?.joinToString(", ") ?: "") }
@@ -62,7 +63,8 @@ fun EditorScreen(serverId: String?, onClose: () -> Unit, onSaved: (Server) -> Un
     val parsedHost = (Input.host(host) as? Input.Parsed.Ok)?.value
     val currentPorts = (Input.ports(portsText) as? Input.Parsed.Ok)?.value ?: emptyList()
 
-    val changed = name != (initial?.name ?: "") || host != (initial?.host ?: "") || ping != (initial?.ping ?: true) ||
+    val groups = remember { Store.servers().map { it.group }.filter { it.isNotBlank() }.distinct().sorted() }
+    val changed = name != (initial?.name ?: "") || group.trim() != (initial?.group ?: "") || host != (initial?.host ?: "") || ping != (initial?.ping ?: true) ||
         currentPorts != (initial?.ports ?: emptyList<Int>()) || checks != (initial?.checks ?: emptyList<Probe>())
 
     fun close() {
@@ -77,14 +79,17 @@ fun EditorScreen(serverId: String?, onClose: () -> Unit, onSaved: (Server) -> Un
         portsError = (p as? Input.Parsed.Error)?.message
         if (h !is Input.Parsed.Ok || p !is Input.Parsed.Ok) return
         if (!ping && p.value.isEmpty() && checks.isEmpty()) {
-            formError = "Turn on Ping, add a port or add a check."
+            formError = t("Turn on Ping, add a port or add a check.")
             return
         }
         formError = null
         val n = name.trim().ifEmpty { h.value.host }
-        val s = initial?.copy(name = n, host = h.value.host, ports = p.value, ping = ping, checks = checks)
-            ?: Server(name = n, host = h.value.host, ports = p.value, ping = ping, checks = checks)
+        val g = group.trim().take(40)
         val list = Store.servers()
+        // Keep a mute set from the detail screen while this editor was open.
+        val fresh = initial?.let { i -> list.firstOrNull { it.id == i.id } } ?: initial
+        val s = fresh?.copy(name = n, host = h.value.host, ports = p.value, ping = ping, checks = checks, group = g)
+            ?: Server(name = n, host = h.value.host, ports = p.value, ping = ping, checks = checks, group = g)
         // Read the list fresh: a double tap or a parallel delete must not duplicate or resurrect.
         val updated = if (list.any { it.id == s.id }) list.map { if (it.id == s.id) s else it }
         else if (initial == null) list + s
@@ -97,9 +102,9 @@ fun EditorScreen(serverId: String?, onClose: () -> Unit, onSaved: (Server) -> Un
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(if (initial == null) "Add server" else "Edit server") },
-                navigationIcon = { IconButton(onClick = { close() }) { Icon(Icons.Default.Close, "Close") } },
-                actions = { TextButton(onClick = { save() }) { Text("Save") } },
+                title = { Text(if (initial == null) t("Add server") else t("Edit server")) },
+                navigationIcon = { IconButton(onClick = { close() }) { Icon(Icons.Default.Close, t("Close")) } },
+                actions = { TextButton(onClick = { save() }) { Text(t("Save")) } },
             )
         },
     ) { pad ->
@@ -115,9 +120,9 @@ fun EditorScreen(serverId: String?, onClose: () -> Unit, onSaved: (Server) -> Un
                 OutlinedTextField(
                     host,
                     { host = it; hostError = null },
-                    label = { Text("IP address or hostname") },
+                    label = { Text(t("IP address or hostname")) },
                     isError = hostError != null,
-                    supportingText = { Text(hostError ?: "Example: 203.0.113.10 or example.com. A pasted URL also works.") },
+                    supportingText = { Text(hostError ?: t("Example: 203.0.113.10 or example.com. A pasted URL also works.")) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next, autoCorrectEnabled = false,
@@ -138,32 +143,47 @@ fun EditorScreen(serverId: String?, onClose: () -> Unit, onSaved: (Server) -> Un
                             if (suggested != null && checks.none { it.code == suggested.code }) {
                                 AssistChip(
                                     onClick = { checksJson = encodeChecks(checks + suggested) },
-                                    label = { Text("Add ${suggested.label} check") },
+                                    label = { Text(t("Add %s check", Tr.label(suggested.label))) },
                                     leadingIcon = { Icon(Icons.Default.Add, null, Modifier.size(18.dp)) },
                                 )
                             } else if (ph.port != null && suggested == null && ph.port !in currentPorts) {
                                 AssistChip(
                                     onClick = { portsText = (currentPorts + ph.port).joinToString(", ") },
-                                    label = { Text("Add port ${ph.port}") },
+                                    label = { Text(t("Add port %d", ph.port)) },
                                     leadingIcon = { Icon(Icons.Default.Add, null, Modifier.size(18.dp)) },
                                 )
                             }
-                            AssistChip(onClick = { host = ph.host }, label = { Text("Use ${ph.host}") })
+                            AssistChip(onClick = { host = ph.host }, label = { Text(t("Use %s", ph.host)) })
                         }
                     }
                 }
                 OutlinedTextField(
                     name,
                     { name = it },
-                    label = { Text("Name (optional)") },
-                    supportingText = { Text("Shown in the list and in alerts. Defaults to the host.") },
+                    label = { Text(t("Name (optional)")) },
+                    supportingText = { Text(t("Shown in the list and in alerts. Defaults to the host.")) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                OutlinedTextField(
+                    group,
+                    { group = it },
+                    label = { Text(t("Group (optional)")) },
+                    supportingText = { Text(t("For example Work or Home. The list can be filtered by group.")) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                val suggestions = groups.filter { it != group.trim() }
+                if (suggestions.isNotEmpty()) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        suggestions.forEach { g -> SuggestionChip(onClick = { group = g }, label = { Text(g) }) }
+                    }
+                }
             }
 
-            SectionTitle("Basic checks")
+            SectionTitle(t("Basic checks"))
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -172,9 +192,9 @@ fun EditorScreen(serverId: String?, onClose: () -> Unit, onSaved: (Server) -> Un
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("Ping", style = MaterialTheme.typography.bodyLarge)
+                    Text(t("Ping"), style = MaterialTheme.typography.bodyLarge)
                     Text(
-                        "Is the machine online? Skipped while a VPN is on.",
+                        t("Is the machine online? Skipped while a VPN is on."),
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -184,10 +204,10 @@ fun EditorScreen(serverId: String?, onClose: () -> Unit, onSaved: (Server) -> Un
                 OutlinedTextField(
                     portsText,
                     { portsText = it; portsError = null; formError = null },
-                    label = { Text("TCP ports") },
+                    label = { Text(t("TCP ports")) },
                     placeholder = { Text("22, 443") },
                     isError = portsError != null,
-                    supportingText = { Text(portsError ?: "Is the port open? Like \"telnet host port\". Separate with commas.") },
+                    supportingText = { Text(portsError ?: t("Is the port open? Like \"telnet host port\". Separate with commas.")) },
                     singleLine = true,
                     // Phone pad has digits plus "," on most keyboards, including Persian ones.
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Done),
@@ -204,15 +224,15 @@ fun EditorScreen(serverId: String?, onClose: () -> Unit, onSaved: (Server) -> Un
                                 portsError = null
                                 formError = null
                             },
-                            label = { Text("$port $label") },
+                            label = { Text(Tr.num(port) + " " + label) },
                         )
                     }
                 }
             }
 
-            SectionTitle("Protocol checks")
+            SectionTitle(t("Protocol checks"))
             Text(
-                "Check that a service really answers: websites, certificates, DNS, mail, SSH.",
+                t("Check that a service really answers: websites, certificates, DNS, mail, SSH."),
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
@@ -221,11 +241,11 @@ fun EditorScreen(serverId: String?, onClose: () -> Unit, onSaved: (Server) -> Un
                     supportingContent = { Text(protoSummary(c), maxLines = 2) },
                     trailingContent = {
                         IconButton(onClick = { checksJson = encodeChecks(checks.filterIndexed { j, _ -> j != i }) }) {
-                            Icon(Icons.Default.Delete, "Remove ${c.label}")
+                            Icon(Icons.Default.Delete, t("Remove %s", Tr.label(c.label)))
                         }
                     },
                     modifier = Modifier.clickable { editingCheck = i },
-                ) { Text(c.label) }
+                ) { Text(Tr.label(c.label)) }
             }
             OutlinedButton(
                 onClick = { editingCheck = -1; formError = null },
@@ -233,7 +253,7 @@ fun EditorScreen(serverId: String?, onClose: () -> Unit, onSaved: (Server) -> Un
             ) {
                 Icon(Icons.Default.Add, null, Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Add check")
+                Text(t("Add check"))
             }
             formError?.let {
                 Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
@@ -256,24 +276,41 @@ fun EditorScreen(serverId: String?, onClose: () -> Unit, onSaved: (Server) -> Un
     if (confirmDiscard) {
         AlertDialog(
             onDismissRequest = { confirmDiscard = false },
-            title = { Text("Discard changes?") },
-            confirmButton = { TextButton(onClick = { confirmDiscard = false; onClose() }) { Text("Discard") } },
-            dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Keep editing") } },
+            title = { Text(t("Discard changes?")) },
+            confirmButton = { TextButton(onClick = { confirmDiscard = false; onClose() }) { Text(t("Discard")) } },
+            dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text(t("Keep editing")) } },
         )
     }
 }
 
 /** Plain explanation of what a check does and when it counts as down. */
-fun protoSummary(p: Probe): String = when (p.proto) {
-    Proto.UDP -> if (p.expectReply) "Down when the server does not reply."
-    else "Down only when the server says the port is closed. Silence counts as up."
-    Proto.HTTP -> "Up for status 100–399 or 401. Redirects are not followed."
-    Proto.HTTPS -> "Up for status 100–399 or 401" + if (p.insecure) ", any certificate accepted." else " with a valid certificate."
-    Proto.TLS -> "TLS handshake" + if (p.insecure) ", any certificate accepted." else " with a valid certificate."
-    Proto.DNS -> "Looks up ${p.arg.ifEmpty { Checker.DEFAULT_DNS_NAME }}. Any answer counts as up."
-    Proto.SSH, Proto.FTP, Proto.SMTP, Proto.POP3, Proto.IMAP -> "Checks the ${p.proto.title} greeting" +
-        if (p.port in setOf(465, 990, 993, 995)) " over TLS." else "."
-    else -> ""
+fun protoSummary(p: Probe): String {
+    val base = when (p.proto) {
+        Proto.UDP -> if (p.expectReply) t("Down when the server does not reply.")
+        else t("Down only when the server says the port is closed. Silence counts as up.")
+        Proto.HTTP, Proto.HTTPS -> {
+            val status = p.expectStatus?.let { t("Up only for status %s.", Tr.num(it)) }
+                ?: t("Up for status 100–399 or 401. Redirects are not followed.")
+            val cert = when {
+                p.proto != Proto.HTTPS -> null
+                p.insecure -> t("Any certificate accepted.")
+                else -> t("The certificate must be valid.")
+            }
+            listOfNotNull(
+                status,
+                cert,
+                p.keyword.takeIf { it.isNotEmpty() }?.let { t("The page must contain “%s”.", it) },
+                p.slowMs?.let { t("Warns above %s ms.", Tr.num(it)) },
+            ).joinToString(" ")
+        }
+        Proto.TLS -> if (p.insecure) t("TLS handshake, any certificate accepted.") else t("TLS handshake with a valid certificate.")
+        Proto.DNS -> t("Looks up %s. Any answer counts as up.", p.arg.ifEmpty { Checker.DEFAULT_DNS_NAME })
+        Proto.SSH, Proto.FTP, Proto.SMTP, Proto.POP3, Proto.IMAP ->
+            if (p.port in setOf(465, 990, 993, 995)) t("Checks the %s greeting over TLS.", p.proto.title)
+            else t("Checks the %s greeting.", p.proto.title)
+        else -> ""
+    }
+    return base
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -285,10 +322,17 @@ private fun CheckDialog(initial: Probe?, existing: Set<String>, onDismiss: () ->
     var arg by rememberSaveable { mutableStateOf(initial?.arg ?: "") }
     var insecure by rememberSaveable { mutableStateOf(initial?.insecure ?: false) }
     var expectReply by rememberSaveable { mutableStateOf(initial?.expectReply ?: false) }
+    var keyword by rememberSaveable { mutableStateOf(initial?.keyword ?: "") }
+    var status by rememberSaveable { mutableStateOf(initial?.expectStatus?.toString() ?: "") }
+    var header by rememberSaveable { mutableStateOf(initial?.header ?: "") }
+    var slow by rememberSaveable { mutableStateOf(initial?.slowMs?.toString() ?: "") }
+    var advanced by rememberSaveable {
+        mutableStateOf(initial != null && (initial.keyword.isNotEmpty() || initial.expectStatus != null || initial.header.isNotEmpty() || initial.slowMs != null))
+    }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
 
     fun build(): Probe? {
-        val p = Input.port(port) ?: run { error = "Port must be a number from 1 to 65535."; return null }
+        val p = Input.port(port) ?: run { error = t("Port must be a number from 1 to 65535."); return null }
         val a = when {
             proto.hasPath -> when (val r = Input.path(arg)) {
                 is Input.Parsed.Ok -> r.value
@@ -300,14 +344,29 @@ private fun CheckDialog(initial: Probe?, existing: Set<String>, onDismiss: () ->
             }
             else -> ""
         }
-        val probe = Probe(proto, p, a, insecure = proto.hasCert && insecure, expectReply = proto == Proto.UDP && expectReply)
-        if (probe.code in existing) { error = "This check is already added."; return null }
+        var probe = Probe(proto, p, a, insecure = proto.hasCert && insecure, expectReply = proto == Proto.UDP && expectReply)
+        if (proto.hasPath) {
+            val st = when (val r = Input.status(status)) {
+                is Input.Parsed.Ok -> r.value
+                is Input.Parsed.Error -> { error = r.message; return null }
+            }
+            val hd = when (val r = Input.headers(header)) {
+                is Input.Parsed.Ok -> r.value
+                is Input.Parsed.Error -> { error = r.message; return null }
+            }
+            val sl = when (val r = Input.millis(slow)) {
+                is Input.Parsed.Ok -> r.value
+                is Input.Parsed.Error -> { error = r.message; return null }
+            }
+            probe = probe.copy(keyword = keyword.trim().take(200), expectStatus = st, header = hd, slowMs = sl)
+        }
+        if (probe.code in existing) { error = t("This check is already added."); return null }
         return probe
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "Add check" else "Edit check") },
+        title = { Text(if (initial == null) t("Add check") else t("Edit check")) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -320,6 +379,7 @@ private fun CheckDialog(initial: Probe?, existing: Set<String>, onDismiss: () ->
                                     port = p.defaultPort?.toString() ?: ""
                                     arg = ""
                                     error = null
+                                    keyword = ""; status = ""; header = ""; slow = ""
                                 }
                             },
                             label = { Text(p.title) },
@@ -327,32 +387,71 @@ private fun CheckDialog(initial: Probe?, existing: Set<String>, onDismiss: () ->
                     }
                 }
                 Text(
-                    protoSummary(Probe(proto, Input.port(port), arg, insecure, expectReply)),
+                    protoSummary(
+                        Probe(
+                            proto, Input.port(port), arg, insecure, expectReply, keyword.trim(),
+                            (Input.status(status) as? Input.Parsed.Ok)?.value, "",
+                            (Input.millis(slow) as? Input.Parsed.Ok)?.value,
+                        )
+                    ),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 OutlinedTextField(
-                    port, { port = it; error = null }, label = { Text("Port") }, singleLine = true,
+                    port, { port = it; error = null }, label = { Text(t("Port")) }, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (proto.hasPath) OutlinedTextField(
-                    arg, { arg = it; error = null }, label = { Text("Path") }, placeholder = { Text("/") }, singleLine = true,
+                    arg, { arg = it; error = null }, label = { Text(t("Path")) }, placeholder = { Text("/") }, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (proto.hasName) OutlinedTextField(
-                    arg, { arg = it; error = null }, label = { Text("Name to look up") },
+                    arg, { arg = it; error = null }, label = { Text(t("Name to look up")) },
                     placeholder = { Text(Checker.DEFAULT_DNS_NAME) }, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                if (proto.hasCert) CheckRow("Accept self-signed certificates", insecure) { insecure = it }
-                if (proto == Proto.UDP) CheckRow("Server must reply", expectReply) { expectReply = it }
+                if (proto.hasCert) CheckRow(t("Accept self-signed certificates"), insecure) { insecure = it }
+                if (proto == Proto.UDP) CheckRow(t("Server must reply"), expectReply) { expectReply = it }
+                if (proto.hasPath) {
+                    TextButton(onClick = { advanced = !advanced }, contentPadding = PaddingValues(0.dp)) {
+                        Text(if (advanced) t("Hide advanced options") else t("Advanced options"))
+                    }
+                    if (advanced) {
+                        OutlinedTextField(
+                            keyword, { keyword = it; error = null }, label = { Text(t("Page must contain")) },
+                            placeholder = { Text(t("Optional text")) }, singleLine = true,
+                            supportingText = { Text(t("Down when this text is missing. Case is ignored.")) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            status, { status = it; error = null }, label = { Text(t("Expected status")) },
+                            placeholder = { Text("200") }, singleLine = true,
+                            supportingText = { Text(t("Empty: any normal answer.")) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            slow, { slow = it; error = null }, label = { Text(t("Warn when slower than (ms)")) },
+                            placeholder = { Text("2000") }, singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            header, { header = it; error = null }, label = { Text(t("Request headers")) },
+                            placeholder = { Text("Authorization: Bearer …") }, minLines = 2,
+                            supportingText = { Text(t("One per line, Name: value. Stored on this phone and included in QR codes.")) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             }
         },
-        confirmButton = { TextButton(onClick = { build()?.let(onSave) }) { Text(if (initial == null) "Add" else "Save") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        confirmButton = { TextButton(onClick = { build()?.let(onSave) }) { Text(if (initial == null) t("Add") else t("Save")) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(t("Cancel")) } },
     )
 }
 

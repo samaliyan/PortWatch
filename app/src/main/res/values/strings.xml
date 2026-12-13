@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Only texts Android reads before the app runs. Everything else is translated in Tr.kt. -->
+    <string name="widget_description">Status of your servers</string>
+    <string name="tile_label">PortWatch</string>
+</resources>

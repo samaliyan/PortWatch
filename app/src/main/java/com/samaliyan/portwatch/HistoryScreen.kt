@@ -47,29 +47,29 @@ fun HistoryScreen() {
 
     Scaffold(
         contentWindowInsets = WindowInsets(0),
-        topBar = { TopAppBar(title = { Text("History") }) },
+        topBar = { TopAppBar(title = { Text(t("History")) }) },
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             Row(
                 Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FilterChip(selected = outagesOnly, onClick = { outagesOnly = true }, label = { Text("Outages") })
-                FilterChip(selected = !outagesOnly, onClick = { outagesOnly = false }, label = { Text("All changes") })
+                FilterChip(selected = outagesOnly, onClick = { outagesOnly = true }, label = { Text(t("Outages")) })
+                FilterChip(selected = !outagesOnly, onClick = { outagesOnly = false }, label = { Text(t("All changes")) })
                 Box {
                     FilterChip(
                         selected = serverFilter != null,
                         onClick = { serverMenu = true },
                         label = {
                             Text(
-                                serverFilter?.let { names[it] } ?: "All servers",
+                                serverFilter?.let { names[it] } ?: t("All servers"),
                                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 160.dp),
                             )
                         },
                         trailingIcon = { Icon(Icons.Default.ArrowDropDown, null) },
                     )
                     DropdownMenu(expanded = serverMenu, onDismissRequest = { serverMenu = false }) {
-                        DropdownMenuItem(text = { Text("All servers") }, onClick = { serverFilter = null; serverMenu = false })
+                        DropdownMenuItem(text = { Text(t("All servers")) }, onClick = { serverFilter = null; serverMenu = false })
                         names.forEach { (id, n) ->
                             DropdownMenuItem(text = { Text(n) }, onClick = { serverFilter = id; serverMenu = false })
                         }
@@ -82,7 +82,7 @@ fun HistoryScreen() {
                 list == null -> Box(Modifier.fillMaxWidth().padding(32.dp)) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                 outagesOnly -> {
                     val o = outages.orEmpty()
-                    if (o.isEmpty()) Empty("No outages recorded. When a check goes down and comes back, it shows here.")
+                    if (o.isEmpty()) Empty(t("No outages recorded. When a check goes down and comes back, it shows here."))
                     else LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
                         o.groupBy { Format.day(it.start, now) }.forEach { (day, rows) ->
                             stickyHeader(key = "h$day") { DayHeader(day) }
@@ -91,7 +91,7 @@ fun HistoryScreen() {
                     }
                 }
                 else -> {
-                    if (list.isEmpty()) Empty("No changes yet. Every switch between up and down is recorded here.")
+                    if (list.isEmpty()) Empty(t("No changes yet. Every switch between up and down is recorded here."))
                     else LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
                         list.groupBy { Format.day(it.time, now) }.forEach { (day, rows) ->
                             stickyHeader(key = "h$day") { DayHeader(day) }
@@ -101,14 +101,14 @@ fun HistoryScreen() {
                                     leadingContent = { StatusIcon(h, 22.dp) },
                                     supportingContent = {
                                         Text(
-                                            if (e.ok) "Up · ${e.detail}" else "Down · ${e.detail}",
+                                            (if (e.ok) t("Up") else t("Down")) + " · " + Tr.detail(e.detail),
                                             color = if (e.ok) MaterialTheme.colorScheme.onSurfaceVariant else healthColor(Health.Down),
                                         )
                                     },
                                     trailingContent = {
                                         Text(Format.clockSec(e.time), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     },
-                                ) { Text("${e.serverName} · ${e.target}", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                ) { Text(e.serverName + " · " + Tr.label(e.target), maxLines = 1, overflow = TextOverflow.Ellipsis) }
                             }
                         }
                     }

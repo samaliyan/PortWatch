@@ -93,6 +93,9 @@ object Net {
 object Checker {
 
     const val DEFAULT_DNS_NAME = "example.com"
+    const val PING_COUNT = 4
+    /** Ping counts as a warning from this much packet loss. */
+    const val PING_LOSS_WARN = 50
     private const val CERT_WARN_DAYS = 14
 
     /** Implicit-TLS ports for mail and FTP: the greeting comes inside TLS. */
@@ -109,10 +112,10 @@ object Checker {
         val port = probe.port
         if (probe.proto == Proto.PING) {
             // The ping tool cannot be forced around a VPN, so it would report the VPN, not the server.
-            return if (network != null) result(server, probe, false, null, "Skipped: VPN on", skipped = true)
+            return if (network != null) result(server, probe, false, null, en("Skipped: VPN on"), skipped = true)
             else ping(server, probe, timeoutMs)
         }
-        if (port == null) return result(server, probe, false, null, "No port")
+        if (port == null) return result(server, probe, false, null, en("No port"))
         return try {
             when (probe.proto) {
                 Proto.TCP -> tcp(server, probe, port, timeoutMs, network)
@@ -131,8 +134,8 @@ object Checker {
 
     private fun result(
         server: Server, probe: Probe, ok: Boolean, ms: Long?, detail: String,
-        skipped: Boolean = false, warn: Boolean = false,
-    ) = CheckResult(server.id, server.name, probe, ok, ms, detail, skipped = skipped, warn = warn)
+        skipped: Boolean = false, warn: Boolean = false, loss: Int? = null, jitter: Long? = null,
+    ) = CheckResult(server.id, server.name, probe, ok, ms, detail, skipped = skipped, warn = warn, loss = loss, jitter = jitter)
 
     private fun elapsedMs(start: Long) = (System.nanoTime() - start) / 1_000_000
 
@@ -181,11 +184,11 @@ object Checker {
             // Half the timeout is enough to see an instant close, and keeps checks quick.
             socket.soTimeout = (timeoutMs / 2).coerceAtLeast(300)
             try {
-                if (socket.getInputStream().read() == -1) return result(server, probe, false, null, "Closed")
+                if (socket.getInputStream().read() == -1) return result(server, probe, false, null, en("Closed"))
             } catch (_: SocketTimeoutException) {
                 // Connected and silent: a normal open port waiting for the client.
             }
-            return result(server, probe, true, connectMs, "Open")
+            return result(server, probe, true, connectMs, en("Open"))
         }
     }
 
@@ -205,12 +208,12 @@ object Checker {
             return try {
                 ds.send(DatagramPacket(payload, payload.size))
                 ds.receive(DatagramPacket(ByteArray(1500), 1500))
-                result(server, probe, true, elapsedMs(start), "Reply")
+                result(server, probe, true, elapsedMs(start), en("Reply"))
             } catch (_: PortUnreachableException) {
-                result(server, probe, false, null, "Closed")
+                result(server, probe, false, null, en("Closed"))
             } catch (_: SocketTimeoutException) {
-                if (probe.expectReply) result(server, probe, false, null, "No reply")
-                else result(server, probe, true, null, "No reply (open or filtered)")
+                if (probe.expectReply) result(server, probe, false, null, en("No reply"))
+                else result(server, probe, true, null, en("No reply (open or filtered)"))
             }
         }
     }
@@ -229,25 +232,62 @@ object Checker {
             conn.readTimeout = timeoutMs
             conn.setRequestProperty("User-Agent", "PortWatch")
             conn.setRequestProperty("Connection", "close")
+            for ((k, v) in Input.headerLines(probe.header)) conn.setRequestProperty(k, v)
             if (conn is HttpsURLConnection && probe.insecure) {
                 conn.sslSocketFactory = trustAll.socketFactory
                 conn.hostnameVerifier = HostnameVerifier { _, _ -> true }
             }
             val code = conn.responseCode
             val ms = elapsedMs(start)
-            if (code < 0) return result(server, probe, false, null, "Not HTTP")
+            if (code < 0) return result(server, probe, false, null, en("Not HTTP"))
             val certNote = if (conn is HttpsURLConnection) certExpiry(conn.serverCertificates) else null
             val text = conn.responseMessage?.takeIf { it.isNotBlank() }?.let { "$code $it" } ?: "$code"
-            val up = code < 400 || code == 401
             if (certNote?.expired == true) return result(server, probe, false, null, certNote.text)
+            val expected = probe.expectStatus
+            val up = if (expected != null) code == expected else code < 400 || code == 401
+            if (!up) return result(server, probe, false, null, if (expected != null) "Status $code, expected $expected" else text)
+            if (probe.keyword.isNotEmpty()) {
+                val body = readBody(conn, code)
+                if (!body.contains(probe.keyword, ignoreCase = true)) return result(server, probe, false, null, en("Text not found"))
+            }
+            val slow = probe.slowMs?.let { ms > it } == true
             return result(
-                server, probe, up, if (up) ms else null,
-                if (up && certNote != null) certNote.text else text,
-                warn = up && certNote != null,
+                server, probe, true, ms,
+                when {
+                    certNote != null -> certNote.text
+                    slow -> "Slow: $ms ms"
+                    else -> text
+                },
+                warn = certNote != null || slow,
             )
         } finally {
             conn.disconnect()
         }
+    }
+
+    /** The page as text, at most 1 MB, in the charset the server names (UTF-8 if none). */
+    private fun readBody(conn: HttpURLConnection, code: Int): String {
+        val stream = (if (code >= 400) conn.errorStream else conn.inputStream) ?: return ""
+        val charset = conn.contentType?.let { Regex("charset=([^;\\s]+)", RegexOption.IGNORE_CASE).find(it)?.groupValues?.get(1) }
+            ?.let { runCatching { charset(it.trim('"')) }.getOrNull() } ?: Charsets.UTF_8
+        stream.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            while (out.size() < 1_000_000) {
+                val n = input.read(buf)
+                if (n < 0) break
+                out.write(buf, 0, n)
+            }
+            return String(out.toByteArray(), charset)
+        }
+    }
+
+    /** True if any of the hosts accepts a TCP connection: the internet itself works. */
+    fun reachable(host: String, port: Int, timeoutMs: Int, network: Network?): Boolean = try {
+        connect(host, port, timeoutMs, network).close()
+        true
+    } catch (_: Exception) {
+        false
     }
 
     /** TLS handshake on any port (e.g. 993, 465, 8443). Certificate must be valid for the host. */
@@ -258,11 +298,11 @@ object Checker {
             ssl.startHandshake()
             val ms = elapsedMs(start)
             if (!probe.insecure && !HttpsURLConnection.getDefaultHostnameVerifier().verify(server.host, ssl.session)) {
-                return result(server, probe, false, null, "Cert name mismatch")
+                return result(server, probe, false, null, en("Cert name mismatch"))
             }
             val note = certExpiry(ssl.session.peerCertificates)
             return when {
-                note == null -> result(server, probe, true, ms, "Handshake OK")
+                note == null -> result(server, probe, true, ms, en("Handshake OK"))
                 note.expired -> result(server, probe, false, null, note.text)
                 else -> result(server, probe, true, ms, note.text, warn = true)
             }
@@ -295,17 +335,17 @@ object Checker {
     private fun certExpiry(certs: Array<out Certificate>?): CertNote? {
         val cert = certs?.firstOrNull() as? X509Certificate ?: return null
         val left = cert.notAfter.time - System.currentTimeMillis()
-        if (left < 0) return CertNote("Cert expired", true)
+        if (left < 0) return CertNote(en("Cert expired"), true)
         val days = left / 86_400_000L
         if (days >= CERT_WARN_DAYS) return null
-        return CertNote(if (days == 0L) "Cert expires today" else "Cert expires in $days days", false)
+        return CertNote(if (days == 0L) en("Cert expires today") else "Cert expires in $days days", false)
     }
 
     /** Asks the server for an A record. Any well-formed answer means the DNS server is working. */
     private fun dns(server: Server, probe: Probe, port: Int, timeoutMs: Int, network: Network?): CheckResult {
         val name = probe.arg.ifEmpty { DEFAULT_DNS_NAME }
         val id = (0..0xFFFF).random()
-        val query = Dns.query(id, name) ?: return result(server, probe, false, null, "Bad name")
+        val query = Dns.query(id, name) ?: return result(server, probe, false, null, en("Bad name"))
         val address = resolveForUdp(server.host, network)
         DatagramSocket().use { ds ->
             network?.bindSocket(ds)
@@ -316,25 +356,25 @@ object Checker {
             val buf = ByteArray(1500)
             while (true) {
                 val left = (deadline - System.nanoTime()) / 1_000_000
-                if (left <= 0) return result(server, probe, false, null, "No reply")
+                if (left <= 0) return result(server, probe, false, null, en("No reply"))
                 ds.soTimeout = left.toInt().coerceAtLeast(1)
                 val pkt = DatagramPacket(buf, buf.size)
                 try {
                     ds.receive(pkt)
                 } catch (_: PortUnreachableException) {
-                    return result(server, probe, false, null, "Closed")
+                    return result(server, probe, false, null, en("Closed"))
                 } catch (_: SocketTimeoutException) {
-                    return result(server, probe, false, null, "No reply")
+                    return result(server, probe, false, null, en("No reply"))
                 }
                 // Stray packet: keep waiting for our answer until the deadline.
                 val rcode = Dns.rcode(buf, pkt.length, id) ?: continue
                 val ms = elapsedMs(start)
                 return when (rcode) {
-                    0 -> result(server, probe, true, ms, "Answer")
-                    3 -> result(server, probe, true, ms, "No such name")
+                    0 -> result(server, probe, true, ms, en("Answer"))
+                    3 -> result(server, probe, true, ms, en("No such name"))
                     // An authoritative-only server refuses other zones, but it is running.
-                    5 -> result(server, probe, true, ms, "Refused (server answers)")
-                    2 -> result(server, probe, false, null, "Server failure")
+                    5 -> result(server, probe, true, ms, en("Refused (server answers)"))
+                    2 -> result(server, probe, false, null, en("Server failure"))
                     else -> result(server, probe, false, null, "DNS error $rcode")
                 }
             }
@@ -357,7 +397,7 @@ object Checker {
             val greeting = try {
                 Banner.read(probe.proto) { readLine(input) }
             } catch (_: SocketTimeoutException) {
-                return result(server, probe, false, null, "No greeting")
+                return result(server, probe, false, null, en("No greeting"))
             }
             val ms = elapsedMs(start)
             // Say goodbye only after the full greeting: talking early gets clients blocked (postscreen).
@@ -370,7 +410,7 @@ object Checker {
                 s.getOutputStream().apply { write(bye.toByteArray()); flush() }
             } catch (_: Exception) {
             }
-            return if (greeting.ok) result(server, probe, true, ms, "Ready")
+            return if (greeting.ok) result(server, probe, true, ms, en("Ready"))
             else result(server, probe, false, null, greeting.detail)
         }
     }
@@ -390,9 +430,10 @@ object Checker {
         return bytes.toString(Charsets.ISO_8859_1.name()).trim()
     }
 
-    private val timeRegex = Regex("time[=<]([0-9.]+)")
-
-    /** Uses the system ping tool. The host is resolved first, so IPv6 gets ping6 and no text reaches the tool. */
+    /**
+     * Uses the system ping tool: [PING_COUNT] packets, for loss and jitter. The host is resolved first,
+     * so IPv6 gets ping6 and no text reaches the tool.
+     */
     private fun ping(server: Server, probe: Probe, timeoutMs: Int): CheckResult {
         val waitSec = ((timeoutMs + 999) / 1000).coerceAtLeast(1)
         val address = try {
@@ -401,12 +442,42 @@ object Checker {
             return result(server, probe, false, null, describe(e))
         }
         val tool = if (address is Inet6Address) "ping6" else "ping"
-        var p: Process? = null
+        val target = address.hostAddress ?: server.host
+        return try {
+            var run = runTool(
+                listOf(tool, "-c", PING_COUNT.toString(), "-i", "0.2", "-W", waitSec.toString(), "-w", (waitSec + 1).toString(), target),
+                waitSec + 3,
+            ) ?: return result(server, probe, false, null, en("Timeout"))
+            var stats = PingOutput.parse(run.second)
+            // Exit code 2 without a summary: this ping does not accept the options. Fall back to one packet.
+            if (stats == null && run.first > 1) {
+                run = runTool(listOf(tool, "-c", "1", "-W", waitSec.toString(), target), waitSec + 2)
+                    ?: return result(server, probe, false, null, en("Timeout"))
+                stats = PingOutput.parse(run.second)
+            }
+            val received = stats?.received ?: if (run.first == 0) 1 else 0
+            if (received == 0) return result(server, probe, false, null, en("No reply"))
+            val loss = stats?.lossPercent ?: 0
+            result(
+                server, probe, true, stats?.avgMs, if (loss > 0) "Reply · $loss% loss" else en("Reply"),
+                warn = loss >= PING_LOSS_WARN, loss = stats?.lossPercent, jitter = stats?.jitterMs,
+            )
+        } catch (e: Exception) {
+            // The ping tool is missing or not allowed: fall back to Java's reachability test.
+            try {
+                val start = System.nanoTime()
+                val ok = address.isReachable(timeoutMs)
+                result(server, probe, ok, if (ok) elapsedMs(start) else null, if (ok) en("Reply") else en("No reply"))
+            } catch (e2: Exception) {
+                result(server, probe, false, null, describe(e2))
+            }
+        }
+    }
+
+    /** Runs a tool and returns its exit code and output, or null if it did not finish in time. */
+    private fun runTool(cmd: List<String>, limitSec: Int): Pair<Int, String>? {
+        val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
         try {
-            val proc = ProcessBuilder(tool, "-c", "1", "-W", waitSec.toString(), address.hostAddress ?: server.host)
-                .redirectErrorStream(true)
-                .start()
-            p = proc
             proc.outputStream.close()
             val out = StringBuffer()
             val reader = Thread {
@@ -415,52 +486,37 @@ object Checker {
                 } catch (_: Exception) {
                 }
             }.apply { isDaemon = true; start() }
-            val finished = proc.waitFor((waitSec + 2).toLong(), TimeUnit.SECONDS)
-            if (!finished) return result(server, probe, false, null, "Timeout")
+            if (!proc.waitFor(limitSec.toLong(), TimeUnit.SECONDS)) return null
             reader.join(500)
-            return if (proc.exitValue() == 0) {
-                val ms = timeRegex.find(out)?.groupValues?.get(1)?.toDoubleOrNull()?.toLong()
-                result(server, probe, true, ms, "Reply")
-            } else {
-                result(server, probe, false, null, "No reply")
-            }
-        } catch (e: Exception) {
-            // The ping tool is missing or not allowed: fall back to Java's reachability test.
-            return try {
-                val start = System.nanoTime()
-                val ok = address.isReachable(timeoutMs)
-                result(server, probe, ok, if (ok) elapsedMs(start) else null, if (ok) "Reply" else "No reply")
-            } catch (e2: Exception) {
-                result(server, probe, false, null, describe(e2))
-            }
+            return proc.exitValue() to out.toString()
         } finally {
-            p?.destroyForcibly()
+            proc.destroyForcibly()
         }
     }
 
     fun describe(e: Exception): String = when (e) {
-        is SSLPeerUnverifiedException -> "Cert name mismatch"
+        is SSLPeerUnverifiedException -> en("Cert name mismatch")
         is SSLHandshakeException -> when {
-            causes(e).any { it is CertificateExpiredException } -> "Cert expired"
-            causes(e).any { it is CertificateNotYetValidException } -> "Cert not yet valid"
-            causes(e).any { it is CertPathValidatorException } -> "Cert not trusted"
-            else -> "TLS error"
+            causes(e).any { it is CertificateExpiredException } -> en("Cert expired")
+            causes(e).any { it is CertificateNotYetValidException } -> en("Cert not yet valid")
+            causes(e).any { it is CertPathValidatorException } -> en("Cert not trusted")
+            else -> en("TLS error")
         }
-        is SSLException -> "TLS error"
-        is SocketTimeoutException -> "Timeout"
-        is PortUnreachableException -> "Closed"
-        is ConnectException -> if (e.message?.contains("refused", true) == true) "Refused" else "Connect failed"
-        is NoRouteToHostException -> "No route"
-        is UnknownHostException -> "Unknown host"
-        is MalformedURLException -> "Bad address"
+        is SSLException -> en("TLS error")
+        is SocketTimeoutException -> en("Timeout")
+        is PortUnreachableException -> en("Closed")
+        is ConnectException -> if (e.message?.contains("refused", true) == true) en("Refused") else en("Connect failed")
+        is NoRouteToHostException -> en("No route")
+        is UnknownHostException -> en("Unknown host")
+        is MalformedURLException -> en("Bad address")
         is SocketException -> when {
-            e.message?.contains("reset", true) == true -> "Closed"
-            e.message?.contains("unreachable", true) == true -> "Network unreachable"
-            else -> "Connection error"
+            e.message?.contains("reset", true) == true -> en("Closed")
+            e.message?.contains("unreachable", true) == true -> en("Network unreachable")
+            else -> en("Connection error")
         }
-        is EOFException -> "Closed"
-        is IOException -> if (e.message?.contains("cleartext", true) == true) "HTTP blocked" else "Connection error"
-        is IllegalArgumentException -> "Bad address"
+        is EOFException -> en("Closed")
+        is IOException -> if (e.message?.contains("cleartext", true) == true) en("HTTP blocked") else en("Connection error")
+        is IllegalArgumentException -> en("Bad address")
         else -> e.javaClass.simpleName
     }
 
@@ -508,15 +564,15 @@ object Banner {
      * SSH may send text lines before "SSH-" (RFC 4253).
      */
     fun read(proto: Proto, nextLine: () -> String?): Greeting {
-        var line = nextLine() ?: return Greeting(false, "Closed")
+        var line = nextLine() ?: return Greeting(false, en("Closed"))
         var lines = 1
         when (proto) {
             Proto.FTP, Proto.SMTP -> while (Regex("^\\d{3}-").containsMatchIn(line) && lines < 50) {
-                line = nextLine() ?: return Greeting(false, "Closed")
+                line = nextLine() ?: return Greeting(false, en("Closed"))
                 lines++
             }
             Proto.SSH -> while (!line.startsWith("SSH-") && lines < 20) {
-                line = nextLine() ?: return Greeting(false, "Closed")
+                line = nextLine() ?: return Greeting(false, en("Closed"))
                 lines++
             }
             else -> {}
@@ -528,7 +584,29 @@ object Banner {
             Proto.IMAP -> line.startsWith("* OK") || line.startsWith("* PREAUTH")
             else -> false
         }
-        return if (ok) Greeting(true, "Ready")
+        return if (ok) Greeting(true, en("Ready"))
         else Greeting(false, "Unexpected: " + line.take(40))
+    }
+}
+
+/** Reads the summary of the ping tool (iputils, toybox and busybox forms). Pure, unit tested. */
+object PingOutput {
+    data class Stats(val transmitted: Int, val received: Int, val avgMs: Long?, val jitterMs: Long?) {
+        val lossPercent get() = if (transmitted == 0) 100 else (transmitted - received) * 100 / transmitted
+    }
+
+    private val counts = Regex("(\\d+) packets transmitted, (\\d+) (?:packets )?received")
+    private val rtt = Regex("= ([0-9.]+)/([0-9.]+)/([0-9.]+)(?:/([0-9.]+))? ?ms")
+    private val time = Regex("time[=<]([0-9.]+)")
+
+    fun parse(out: String): Stats? {
+        val c = counts.find(out) ?: return null
+        val tx = c.groupValues[1].toInt()
+        val rx = c.groupValues[2].toInt().coerceAtMost(tx)
+        val r = rtt.find(out)
+        val avg = r?.groupValues?.get(2)?.toDoubleOrNull()
+            ?: time.findAll(out).mapNotNull { it.groupValues[1].toDoubleOrNull() }.toList().takeIf { it.isNotEmpty() }?.average()
+        val jitter = r?.groupValues?.get(4)?.takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+        return Stats(tx, rx, if (rx > 0) avg?.let { Math.round(it) } else null, if (rx > 1) jitter?.let { Math.round(it) } else null)
     }
 }

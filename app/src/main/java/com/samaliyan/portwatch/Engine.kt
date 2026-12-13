@@ -64,15 +64,8 @@ object Engine {
 
         if (route.state == NetState.Blocked || route.state == NetState.Offline) {
             // Never report results we cannot trust. No history, no down alerts.
-            val why = if (route.state == NetState.Offline) "Paused: no network" else "Paused: VPN on"
-            val skipped = servers.flatMap { s ->
-                s.targets().map { p ->
-                    // Keep the last real result visible; only mark it as not checked now.
-                    val prev = Live.results.value[CheckResult.key(s.id, p)]
-                    prev?.copy(skipped = true, detail = why) ?: CheckResult(s.id, s.name, p, false, null, why, skipped = true)
-                }
-            }
-            commit(app, skipped, servers, fullRound = serverId == null)
+            val why = if (route.state == NetState.Offline) en("Paused: no network") else en("Paused: VPN on")
+            commit(app, pause(servers.flatMap { s -> s.targets().map { s to it } }, why), servers, fullRound = serverId == null)
             if (route.state == NetState.Blocked && !Store.pausedNotified(app)) {
                 Notifier.paused(app)
                 Store.setPausedNotified(app, true)
@@ -84,13 +77,24 @@ object Engine {
             Store.setPausedNotified(app, false)
         }
 
-        val timeout = Store.settings().timeoutMs
-        val results = coroutineScope {
+        val settings = Store.settings()
+        val timeout = settings.timeoutMs
+        var results = coroutineScope {
             servers.flatMap { s -> s.targets().map { p -> async { probe(s, p, timeout, route) } } }.awaitAll()
         }
 
+        // Something failed: is it the server, or the phone's internet? Ask a few well-known hosts.
+        var noInternet = false
+        if (settings.internetCheck && results.any { !it.ok && !it.skipped } && !internetWorks(settings, timeout, route)) {
+            noInternet = true
+            val failed = results.filter { !it.ok && !it.skipped }
+            val paused = pause(failed.map { r -> servers.first { it.id == r.serverId } to r.target }, en("Paused: no internet"))
+                .associateBy { it.key }
+            results = results.map { paused[it.key] ?: it }
+        }
+        Live.net.value = if (noInternet) NetState.NoInternet else route.state
+
         val db = HistoryDb.get(app)
-        val recovery = Store.settings().notifyRecovery
         // The list may have changed while checking: drop results of deleted or edited servers.
         val current = Store.servers().associateBy { it.id }
         val used = servers.associateBy { it.id }
@@ -100,41 +104,104 @@ object Engine {
             now != null && then != null && now.host == then.host && now.targets().any { it.code == r.target.code }
         }.map { r -> r.copy(serverName = current.getValue(r.serverId).name) }
 
+        val now = System.currentTimeMillis()
         val downNow = HashMap<String, MutableList<CheckResult>>()
         val upNow = HashMap<String, MutableList<CheckResult>>()
+        val warnings = ArrayList<CheckResult>()
         var historyChanged = false
         for (r in valid) {
             if (r.skipped) continue
             val prev = Store.lastState(app, r.key)
-            if (prev != r.ok) {
-                db.add(r)
-                historyChanged = true
-                Store.setLastState(app, r.key, r.ok)
-                if (!r.ok) downNow.getOrPut(r.serverId) { ArrayList() } += r
-                else if (prev == false) upNow.getOrPut(r.serverId) { ArrayList() } += r
+            if (r.ok) {
+                if (Store.failures(app, r.key) != 0) Store.setFailures(app, r.key, 0, 0L)
+                if (prev != true) {
+                    db.add(r)
+                    historyChanged = true
+                    Store.setLastState(app, r.key, true)
+                    if (prev == false) upNow.getOrPut(r.serverId) { ArrayList() } += r
+                }
+            } else {
+                // Counts as down only after enough failed rounds in a row; the outage starts at the first one.
+                val fails = Store.failures(app, r.key) + 1
+                val since = if (fails == 1) r.time else Store.failingSince(app, r.key).takeIf { it > 0 } ?: r.time
+                Store.setFailures(app, r.key, fails, since)
+                if (prev != false && fails >= settings.failuresToAlert) {
+                    db.add(r.copy(time = since))
+                    historyChanged = true
+                    Store.setLastState(app, r.key, false)
+                    downNow.getOrPut(r.serverId) { ArrayList() } += r
+                }
             }
             val prevWarn = Store.lastWarn(app, r.key)
             if (r.warn != prevWarn) {
                 Store.setLastWarn(app, r.key, r.warn)
-                if (r.warn) Notifier.warning(app, r)
+                if (r.warn) warnings += r
             }
         }
+        runCatching { db.addSamples(valid) }
 
         commit(app, valid, servers, fullRound = serverId == null)
         if (historyChanged) Live.historyVersion.update { it + 1 }
 
+        val quiet = Alerts.inQuietHours(settings, Alerts.minuteOfDay(now))
         for ((id, downs) in downNow) {
             val s = current[id] ?: continue
-            val allDown = valid.filter { it.serverId == id && !it.ok && !it.skipped }
-            Notifier.down(app, s, allDown.ifEmpty { downs })
+            if (s.isMuted(now)) continue
+            val allDown = valid.filter { it.serverId == id && !it.ok && !it.skipped }.ifEmpty { downs }
+            Notifier.down(app, s, allDown, silent = quiet)
+            Remote.down(app, s, allDown, null)
+            Store.setLastAlert(app, id, now)
         }
-        if (recovery) {
+        if (settings.notifyRecovery) {
             for ((id, ups) in upNow) {
                 if (id in downNow) continue
                 val s = current[id] ?: continue
+                if (s.isMuted(now)) continue
                 val stillDown = Live.results.value.values.any { it.serverId == id && !it.ok && !it.skipped }
-                if (!stillDown) Notifier.up(app, s, ups)
+                if (!stillDown) {
+                    Notifier.up(app, s, ups, silent = quiet)
+                    Remote.up(app, s, ups)
+                }
             }
+        }
+        // Still down: remind every [Settings.repeatMin] minutes.
+        if (settings.repeatMin > 0) {
+            for (s in servers) {
+                val cur = current[s.id] ?: continue
+                if (s.id in downNow || cur.isMuted(now)) continue
+                val down = valid.filter { r -> r.serverId == s.id && !r.ok && !r.skipped && Store.lastState(app, r.key) == false }
+                if (down.isEmpty()) continue
+                if (now - Store.lastAlert(app, s.id) < settings.repeatMin * 60_000L) continue
+                val since = down.minOf { Store.failingSince(app, it.key).takeIf { t -> t > 0 } ?: it.time }
+                Notifier.down(app, cur, down, silent = quiet, downFor = now - since)
+                Remote.down(app, cur, down, now - since)
+                Store.setLastAlert(app, s.id, now)
+            }
+        }
+        for (r in warnings) {
+            val s = current[r.serverId] ?: continue
+            if (s.isMuted(now)) continue
+            Notifier.warning(app, r, silent = quiet)
+            Remote.warning(app, s, r)
+        }
+    }
+
+    /** Results for checks that are not run now: the last real result stays visible, marked as not checked. */
+    private fun pause(targets: List<Pair<Server, Probe>>, why: String): List<CheckResult> = targets.map { (s, p) ->
+        val prev = Live.results.value[CheckResult.key(s.id, p)]
+        prev?.copy(skipped = true, detail = why) ?: CheckResult(s.id, s.name, p, false, null, why, skipped = true)
+    }
+
+    /** True if any internet test host answers. A bad host list never blocks alerts. */
+    private suspend fun internetWorks(settings: Settings, timeout: Int, route: Net.Route): Boolean {
+        val hosts = (Input.hostPorts(settings.internetHosts) as? Input.Parsed.Ok)?.value ?: return true
+        return coroutineScope {
+            hosts.map { (h, p) ->
+                async {
+                    val job = probes.async { Checker.reachable(h, p, timeout, route.network) }
+                    withTimeoutOrNull(Checker.hardLimitMs(timeout)) { job.await() } ?: false
+                }
+            }.awaitAll().any { it }
         }
     }
 
@@ -149,6 +216,7 @@ object Engine {
         Store.saveResults(app, Live.results.value)
         if (fullRound) Store.setLastRun(app, System.currentTimeMillis())
         if (Live.monitoring.value) Notifier.refreshMonitor(app)
+        Widgets.update(app)
     }
 
     /**
@@ -165,7 +233,7 @@ object Engine {
     private suspend fun bounded(s: Server, p: Probe, timeout: Int, route: Net.Route): CheckResult {
         val job = probes.async { Checker.check(s, p, timeout, route.network) }
         return withTimeoutOrNull(Checker.hardLimitMs(timeout)) { job.await() }
-            ?: CheckResult(s.id, s.name, p, false, null, "Timeout")
+            ?: CheckResult(s.id, s.name, p, false, null, en("Timeout"))
     }
 
     /** Called after a server is edited: forget state only for targets that changed. */
@@ -194,5 +262,22 @@ object Engine {
         Live.results.update { m -> m.filterKeys { !it.startsWith("${s.id}|") } }
         Store.saveResults(app, Live.results.value)
         Notifier.cancelServer(app, s.id)
+        AppScope.launch(Dispatchers.IO) { runCatching { HistoryDb.get(app).deleteStats(s.id) } }
+        Widgets.update(app)
+    }
+}
+
+/** When alerts make no sound. Pure, unit tested. */
+object Alerts {
+    fun minuteOfDay(t: Long): Int {
+        val c = java.util.Calendar.getInstance().apply { timeInMillis = t }
+        return c.get(java.util.Calendar.HOUR_OF_DAY) * 60 + c.get(java.util.Calendar.MINUTE)
+    }
+
+    /** Quiet hours may pass midnight (23:00 to 07:00). Equal start and end means never. */
+    fun inQuietHours(s: Settings, minute: Int): Boolean = s.quiet && if (s.quietFrom <= s.quietTo) {
+        minute >= s.quietFrom && minute < s.quietTo
+    } else {
+        minute >= s.quietFrom || minute < s.quietTo
     }
 }

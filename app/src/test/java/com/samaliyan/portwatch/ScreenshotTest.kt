@@ -19,6 +19,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleRegistry
 import app.cash.paparazzi.DeviceConfig
 import app.cash.paparazzi.Paparazzi
+import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -32,15 +33,15 @@ class ScreenshotTest {
 
     @Before
     fun data() {
-        val web = Server("w", "Web server", "example.com", listOf(22, 443), true, listOf(Probe(Proto.HTTPS, 443, "/health")))
-        val mail = Server("m", "Mail", "mail.example.com", emptyList(), true, listOf(Probe(Proto.SMTP, 25), Probe(Proto.IMAP, 993)))
+        val web = Server("w", "Web server", "example.com", listOf(22, 443), true, listOf(Probe(Proto.HTTPS, 443, "/health")), group = "Work")
+        val mail = Server("m", "Mail", "mail.example.com", emptyList(), true, listOf(Probe(Proto.SMTP, 25), Probe(Proto.IMAP, 993)), group = "Work")
         val router = Server("r", "Home router", "192.168.1.1", emptyList(), true, listOf(Probe(Proto.HTTPS, 443, insecure = true)))
-        val nas = Server("n", "Backup NAS", "nas.lan", listOf(5000), false)
+        val nas = Server("n", "Backup NAS", "nas.lan", listOf(5000), false, group = "Home", mutedUntil = Server.MUTED_FOREVER)
         fun r(s: Server, p: Probe, ok: Boolean, ms: Long?, d: String, warn: Boolean = false, ago: Long = 42_000) =
             CheckResult(s.id, s.name, p, ok, ms, d, now - ago, warn = warn)
         Live.servers.value = listOf(web, mail, router, nas)
         Live.results.value = listOf(
-            r(web, Probe(Proto.PING), true, 23, "Reply"),
+            CheckResult(web.id, web.name, Probe(Proto.PING), true, 23, "Reply · 25% loss", now - 42_000, loss = 25, jitter = 4),
             r(web, Probe(Proto.TCP, 22), true, 31, "Open"),
             r(web, Probe(Proto.TCP, 443), true, 30, "Open"),
             r(web, Probe(Proto.HTTPS, 443, "/health"), true, 120, "200 OK"),
@@ -56,6 +57,12 @@ class ScreenshotTest {
         Live.net.value = NetState.Normal
         Live.checking.value = emptySet()
         Live.update.value = null
+        Lang.setting.value = Language.English
+    }
+
+    @After
+    fun reset() {
+        Lang.setting.value = Language.System
     }
 
     @Composable
@@ -93,6 +100,31 @@ class ScreenshotTest {
     @Test fun editor_existing() = paparazzi.snapshot { Host(dark = true) { EditorScreen("w", {}, {}) } }
     @Test fun settings() = paparazzi.snapshot { Host { SettingsScreen {} } }
     @Test fun history_empty() = paparazzi.snapshot { Host { HistoryScreen() } }
+
+    @Test fun servers_no_internet() {
+        Live.net.value = NetState.NoInternet
+        paparazzi.snapshot { Host { ServersScreen(SnackbarHostState(), {}, {}, {}) } }
+    }
+
+    @Test fun fa_servers() {
+        Lang.setting.value = Language.Persian
+        paparazzi.snapshot { Host { App() } }
+    }
+
+    @Test fun fa_detail() {
+        Lang.setting.value = Language.Persian
+        paparazzi.snapshot { Host(dark = true) { DetailScreen("w", {}, {}, {}) } }
+    }
+
+    @Test fun fa_settings() {
+        Lang.setting.value = Language.Persian
+        paparazzi.snapshot { Host { SettingsScreen {} } }
+    }
+
+    @Test fun fa_editor() {
+        Lang.setting.value = Language.Persian
+        paparazzi.snapshot { Host { EditorScreen("w", {}, {}) } }
+    }
 }
 
 private object FakeRegistryOwner : ActivityResultRegistryOwner {

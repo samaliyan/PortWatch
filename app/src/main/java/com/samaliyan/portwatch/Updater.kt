@@ -37,7 +37,7 @@ object Updater {
     val currentVersion: String get() = BuildConfig.VERSION_NAME
     val download = MutableStateFlow<DownloadState>(DownloadState.Idle)
 
-    class RateLimited : IOException("GitHub limit reached")
+    class RateLimited : IOException(en("GitHub limit reached"))
 
     /** Automatic check when the app opens: at most every 12 hours, never for a skipped version. */
     fun autoCheck(ctx: Context) {
@@ -114,7 +114,7 @@ object Updater {
             download.value = try {
                 DownloadState.Done(fetch(app, info) { download.value = DownloadState.Running(it) })
             } catch (e: Exception) {
-                DownloadState.Failed(e.message ?: "Download failed")
+                DownloadState.Failed(e.message ?: en("Download failed"))
             }
         }
     }
@@ -130,7 +130,7 @@ object Updater {
                 var hops = 0
                 var conn: HttpURLConnection
                 while (true) {
-                    if (url.protocol != "https") throw IOException("Insecure download link")
+                    if (url.protocol != "https") throw IOException(en("Insecure download link"))
                     conn = (url.openConnection() as HttpURLConnection).apply {
                         connectTimeout = 15_000
                         readTimeout = 30_000
@@ -146,7 +146,7 @@ object Updater {
                     if (code in 300..399) {
                         val next = conn.getHeaderField("Location")
                         conn.disconnect()
-                        if (next == null || ++hops > 5) throw IOException("Bad redirect")
+                        if (next == null || ++hops > 5) throw IOException(en("Bad redirect"))
                         url = URL(url, next)
                         continue
                     }
@@ -178,17 +178,17 @@ object Updater {
                             }
                         }
                     }
-                    if (total > 0 && done != total) throw IOException("Download incomplete")
+                    if (total > 0 && done != total) throw IOException(en("Download incomplete"))
                 } finally {
                     conn.disconnect()
                 }
                 val hex = md.digest().joinToString("") { "%02x".format(it) }
                 if (info.sha256 != null && !hex.equals(info.sha256, ignoreCase = true)) {
-                    throw IOException("Download damaged (checksum mismatch)")
+                    throw IOException(en("Download damaged (checksum mismatch)"))
                 }
                 verifyApk(ctx, tmp)
                 file.delete()
-                if (!tmp.renameTo(file)) throw IOException("Could not save update")
+                if (!tmp.renameTo(file)) throw IOException(en("Could not save update"))
                 // Remove older downloads.
                 dir.listFiles()?.filter { it != file }?.forEach { it.delete() }
                 file
@@ -204,15 +204,15 @@ object Updater {
         @Suppress("DEPRECATION")
         val flags = PackageManager.GET_SIGNATURES or
             (if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else 0)
-        val archive = pm.getPackageArchiveInfo(apk.path, flags) ?: throw IOException("Not a valid app file")
-        if (archive.packageName != ctx.packageName) throw IOException("Wrong app in download")
+        val archive = pm.getPackageArchiveInfo(apk.path, flags) ?: throw IOException(en("Not a valid app file"))
+        if (archive.packageName != ctx.packageName) throw IOException(en("Wrong app in download"))
         val installed = pm.getPackageInfo(ctx.packageName, flags)
-        if (versionCode(archive) <= versionCode(installed)) throw IOException("Download is not newer than this app")
+        if (versionCode(archive) <= versionCode(installed)) throw IOException(en("Download is not newer than this app"))
         val a = signers(archive)
         val b = signers(installed)
         // If Android cannot read the signature here, the installer still enforces it.
         if (a.isNotEmpty() && b.isNotEmpty() && a.intersect(b).isEmpty()) {
-            throw IOException("Update is signed with a different key")
+            throw IOException(en("Update is signed with a different key"))
         }
     }
 

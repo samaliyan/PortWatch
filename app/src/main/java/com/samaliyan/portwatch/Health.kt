@@ -1,8 +1,17 @@
 package com.samaliyan.portwatch
 
 /** Status of one check or one server, as shown to the user. Pure, unit tested. */
-enum class Health(val label: String) {
-    Down("Down"), Warn("Warning"), Paused("Paused"), Unknown("Not checked"), Up("Up");
+enum class Health {
+    Down, Warn, Paused, Unknown, Up;
+
+    val label: String
+        get() = when (this) {
+            Down -> t("Down")
+            Warn -> t("Warning")
+            Paused -> t("Paused")
+            Unknown -> t("Not checked")
+            Up -> t("Up")
+        }
 
     companion object {
         fun of(r: CheckResult?): Health = when {

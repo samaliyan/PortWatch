@@ -2,15 +2,20 @@ package com.samaliyan.portwatch
 
 import android.content.Intent
 import android.provider.Settings
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -46,6 +51,15 @@ fun ServersScreen(
     val alertsOn = remember(tick, monitoring) { Notifier.alertsEnabled(ctx) }
     val batteryOk = remember(tick, monitoring) { isIgnoringBattery(ctx) }
     val allChecking = servers.isNotEmpty() && servers.all { it.id in checking }
+    var query by rememberSaveable { mutableStateOf("") }
+    var group by rememberSaveable { mutableStateOf<String?>(null) }
+    val groups = remember(servers) { servers.map { it.group }.filter { it.isNotBlank() }.distinct().sortedWith(String.CASE_INSENSITIVE_ORDER) }
+    if (group != null && group !in groups) group = null
+    val shown = remember(servers, results, query, group) {
+        sortForDisplay(servers, results).filter { s ->
+            (group == null || s.group == group) && (query.isBlank() || ServerFilter.matches(s, query))
+        }
+    }
 
     Scaffold(
         contentWindowInsets = WindowInsets(0),
@@ -56,7 +70,7 @@ fun ServersScreen(
                 ExtendedFloatingActionButton(
                     onClick = onAdd,
                     icon = { Icon(Icons.Default.Add, null) },
-                    text = { Text("Add server") },
+                    text = { Text(t("Add server")) },
                 )
             }
         },
@@ -91,31 +105,43 @@ fun ServersScreen(
                     if (monitoring && !alertsOn) item(key = "alerts") {
                         val s = LocalStatus.current
                         NoticeCard(
-                            "Alerts are turned off for PortWatch, so you will not hear when a server goes down.",
+                            t("Alerts are turned off for PortWatch, so you will not hear when a server goes down."),
                             s.warnContainer, s.onWarnContainer,
-                            title = "Alerts are off",
-                            action = "Turn on", onAction = { safeStart(ctx, notificationSettingsIntent(ctx)) },
+                            title = t("Alerts are off"),
+                            action = t("Turn on"), onAction = { safeStart(ctx, notificationSettingsIntent(ctx)) },
                         )
                     }
                     if (monitoring && !batteryOk) item(key = "battery") {
                         val s = LocalStatus.current
                         NoticeCard(
-                            "Battery optimization can delay or stop checks while the screen is off.",
+                            t("Battery optimization can delay or stop checks while the screen is off."),
                             s.warnContainer, s.onWarnContainer,
-                            title = "Background checks may be delayed",
-                            action = "Allow", onAction = { safeStart(ctx, ignoreBatteryIntent(ctx)) },
+                            title = t("Background checks may be delayed"),
+                            action = t("Allow"), onAction = { safeStart(ctx, ignoreBatteryIntent(ctx)) },
                         )
                     }
                     update?.let { u ->
                         item(key = "update") {
                             NoticeCard(
-                                "Version ${u.version} is available. You have ${Updater.currentVersion}.",
+                                t("Version %s is available. You have %s.", u.version, Updater.currentVersion),
                                 MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer,
-                                action = "View", onAction = onShowUpdate,
+                                action = t("View"), onAction = onShowUpdate,
                             )
                         }
                     }
-                    items(sortForDisplay(servers, results), key = { "s:" + it.id }) { s ->
+                    if (servers.size >= SEARCH_FROM || groups.isNotEmpty()) item(key = "filter") {
+                        FilterBar(query, { query = it }, groups, group, { group = it }, showSearch = servers.size >= SEARCH_FROM)
+                    }
+                    if (shown.isEmpty()) item(key = "nomatch") {
+                        Text(
+                            t("No servers match."),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    items(shown, key = { "s:" + it.id }) { s ->
                         ServerCard(
                             server = s,
                             results = results,
@@ -140,10 +166,9 @@ private fun EmptyState(onAdd: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         StatusIcon(Health.Up, 56.dp)
-        Text("Watch your servers", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+        Text(t("Watch your servers"), style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
         Text(
-            "Add a server to check ping, ports, websites, certificates, DNS and mail. " +
-                "PortWatch alerts you when something goes down.",
+            t("Add a server to check ping, ports, websites, certificates, DNS and mail. PortWatch alerts you when something goes down."),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -152,7 +177,7 @@ private fun EmptyState(onAdd: () -> Unit) {
         Button(onClick = onAdd) {
             Icon(Icons.Default.Add, null, Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
-            Text("Add server")
+            Text(t("Add server"))
         }
     }
 }
@@ -170,18 +195,9 @@ private fun OverviewCard(
     onToggle: (Boolean) -> Unit,
 ) {
     val ctx = LocalContext.current
-    val o = Overview.of(servers, results)
     val status = LocalStatus.current
     val cs = MaterialTheme.colorScheme
-
-    val (health, headline) = when {
-        net == NetState.Offline -> Health.Paused to "No network · checks paused"
-        net == NetState.Blocked -> Health.Paused to "Checks paused · VPN on"
-        o.down > 0 -> Health.Down to "${o.down} of ${o.total} ${if (o.total == 1) "server" else "servers"} down"
-        o.warn > 0 -> Health.Warn to "${o.warn} ${if (o.warn == 1) "server needs" else "servers need"} attention"
-        o.up == o.total -> Health.Up to if (o.total == 1) "Server is up" else "All ${o.total} servers up"
-        else -> Health.Unknown to "Not checked yet"
-    }
+    val (health, headline) = Summary.of(servers, results, net)
     val (bg, fg) = when (health) {
         Health.Down -> cs.errorContainer to cs.onErrorContainer
         Health.Warn -> status.warnContainer to status.onWarnContainer
@@ -189,9 +205,9 @@ private fun OverviewCard(
         else -> cs.surfaceContainerHigh to cs.onSurface
     }
     val sub = when {
-        checking -> "Checking…"
-        lastRun > 0 -> "Checked ${Format.ago(lastRun, now)}"
-        else -> "Pull down to check now"
+        checking -> t("Checking…")
+        lastRun > 0 -> t("Checked %s", Format.ago(lastRun, now))
+        else -> t("Pull down to check now")
     }
 
     ElevatedCard(Modifier.fillMaxWidth()) {
@@ -211,16 +227,21 @@ private fun OverviewCard(
         when (net) {
             NetState.Blocked -> Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp)) {
                 Text(
-                    "The VPN does not let PortWatch check around it, so results would show the VPN, not your " +
-                        "servers. Turn the VPN off, or exclude PortWatch in the VPN app (per-app or split tunneling).",
+                    t("The VPN does not let PortWatch check around it, so results would show the VPN, not your servers. Turn the VPN off, or exclude PortWatch in the VPN app (per-app or split tunneling)."),
                     style = MaterialTheme.typography.bodyMedium,
                     color = cs.onSurfaceVariant,
                     modifier = Modifier.padding(end = 8.dp),
                 )
-                TextButton(onClick = { safeStart(ctx, Intent(Settings.ACTION_VPN_SETTINGS)) }) { Text("Open VPN settings") }
+                TextButton(onClick = { safeStart(ctx, Intent(Settings.ACTION_VPN_SETTINGS)) }) { Text(t("Open VPN settings")) }
             }
+            NetState.NoInternet -> Text(
+                t("None of the reference servers answered, so the problem is probably your connection. Failures are not counted or alerted until the internet is back."),
+                style = MaterialTheme.typography.bodyMedium,
+                color = cs.onSurfaceVariant,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
+            )
             NetState.Direct -> Text(
-                "VPN on: checks go directly over Wi-Fi or mobile data, around the VPN. Ping is skipped.",
+                t("VPN on: checks go directly over Wi-Fi or mobile data, around the VPN. Ping is skipped."),
                 style = MaterialTheme.typography.bodyMedium,
                 color = cs.onSurfaceVariant,
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
@@ -228,8 +249,8 @@ private fun OverviewCard(
             else -> {}
         }
         SwitchRow(
-            title = "Background monitoring",
-            subtitle = if (monitoring) "On · every ${Format.interval(intervalSec)}" else "Off · alerts only while on",
+            title = t("Background monitoring"),
+            subtitle = if (monitoring) t("On · every %s", Format.interval(intervalSec)) else t("Off · alerts only while on"),
             checked = monitoring,
             onChange = onToggle,
             enabled = monitoring || servers.isNotEmpty(),
@@ -253,9 +274,9 @@ private fun ServerCard(
     val failing = targets.count { Health.of(it.second) == Health.Down }
     val newest = targets.mapNotNull { it.second?.time }.maxOrNull()
     val state = when (health) {
-        Health.Down -> "Down: $failing of ${targets.size} checks failing"
+        Health.Down -> t("Down: %d of %d checks failing", failing, targets.size)
         else -> health.label
-    }
+    }.let { if (server.isMuted(now)) it + ", " + t("Muted") else it }
 
     Card(
         onClick = onOpen,
@@ -268,9 +289,22 @@ private fun ServerCard(
                 StatusIcon(health, 28.dp)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(server.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            server.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (server.isMuted(now)) {
+                            Spacer(Modifier.width(6.dp))
+                            Icon(
+                                AppIcons.Muted, t("Muted"), Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                     Text(
-                        server.host + (newest?.let { " · " + Format.ago(it, now) } ?: ""),
+                        listOfNotNull(server.host, server.group.ifBlank { null }, newest?.let { Format.ago(it, now) })
+                            .joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -278,7 +312,7 @@ private fun ServerCard(
                 }
                 Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
                     if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    else IconButton(onClick = onCheck) { Icon(Icons.Default.Refresh, "Check ${server.name} now") }
+                    else IconButton(onClick = onCheck) { Icon(Icons.Default.Refresh, t("Check %s now", server.name)) }
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -296,11 +330,12 @@ private fun ServerCard(
 @Composable
 fun TargetChip(t: Probe, r: CheckResult?) {
     val h = Health.of(r)
+    val label = Tr.label(t.label)
     val text = when {
-        r == null -> t.label
-        h == Health.Up && r.ms != null -> "${t.label} · ${r.ms} ms"
-        h == Health.Up -> t.label
-        else -> "${t.label} · ${r.detail}"
+        r == null -> label
+        h == Health.Up && r.ms != null -> label + " · " + t("%d ms", r.ms)
+        h == Health.Up -> label
+        else -> label + " · " + Tr.detail(r.detail)
     }
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -314,6 +349,55 @@ fun TargetChip(t: Probe, r: CheckResult?) {
                 color = if (h == Health.Down) healthColor(h) else MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.widthIn(max = 260.dp),
             )
+        }
+    }
+}
+
+/** The search field appears once the list is long enough to need it. */
+private const val SEARCH_FROM = 6
+
+object ServerFilter {
+    /** Every word must appear in the name, host or group (case and order ignored). */
+    fun matches(s: Server, query: String): Boolean {
+        val hay = (s.name + " " + s.host + " " + s.group).lowercase()
+        return query.trim().lowercase().split(Regex("\\s+")).all { it in hay }
+    }
+}
+
+@Composable
+private fun FilterBar(
+    query: String,
+    onQuery: (String) -> Unit,
+    groups: List<String>,
+    group: String?,
+    onGroup: (String?) -> Unit,
+    showSearch: Boolean,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (showSearch) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = onQuery,
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                placeholder = { Text(t("Search servers")) },
+                leadingIcon = { Icon(Icons.Default.Search, null) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) IconButton(onClick = { onQuery("") }) { Icon(Icons.Default.Clear, t("Clear search")) }
+                },
+                shape = MaterialTheme.shapes.extraLarge,
+            )
+        }
+        if (groups.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(selected = group == null, onClick = { onGroup(null) }, label = { Text(t("All")) })
+                groups.forEach { g ->
+                    FilterChip(selected = group == g, onClick = { onGroup(if (group == g) null else g) }, label = { Text(g) })
+                }
+            }
         }
     }
 }
