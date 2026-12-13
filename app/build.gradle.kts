@@ -4,6 +4,8 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+    // Renders screens on the JVM for screenshot checks (no emulator needed).
+    id("app.cash.paparazzi")
 }
 
 android {
@@ -33,7 +35,7 @@ android {
             create("release") {
                 storeFile = keystoreFile
                 storePassword = System.getenv("SIGNING_PASSWORD")
-                keyAlias = System.getenv("SIGNING_ALIAS") ?: "portwatch"
+                keyAlias = System.getenv("SIGNING_ALIAS")?.takeIf { it.isNotBlank() } ?: "portwatch"
                 keyPassword = System.getenv("SIGNING_PASSWORD")
             }
         }

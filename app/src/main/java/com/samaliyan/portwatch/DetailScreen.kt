@@ -40,7 +40,9 @@ fun DetailScreen(serverId: String, onBack: () -> Unit, onEdit: () -> Unit, onDel
         return
     }
     val outages by produceState(emptyList<Outage>(), serverId, historyVersion) {
-        value = withContext(Dispatchers.IO) { Outages.from(HistoryDb.get(ctx).list(500, serverId)) }.take(20)
+        value = withContext(Dispatchers.IO) {
+            runCatching { Outages.from(HistoryDb.get(ctx).list(500, serverId)) }.getOrDefault(emptyList())
+        }.take(20)
     }
     val health = Health.of(server, results)
     val busy = server.id in checking

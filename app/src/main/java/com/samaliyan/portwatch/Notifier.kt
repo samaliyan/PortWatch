@@ -49,11 +49,12 @@ object Notifier {
     }
 
     /** True if server alerts can actually reach the user (app notifications and the alert channel are on). */
-    fun alertsEnabled(ctx: Context): Boolean {
+    fun alertsEnabled(ctx: Context): Boolean = try {
         val nmc = NotificationManagerCompat.from(ctx)
-        if (!nmc.areNotificationsEnabled()) return false
-        val ch = ctx.getSystemService(NotificationManager::class.java).getNotificationChannel(CH_ALERTS)
-        return ch == null || ch.importance != NotificationManager.IMPORTANCE_NONE
+        val ch = ctx.getSystemService(NotificationManager::class.java)?.getNotificationChannel(CH_ALERTS)
+        nmc.areNotificationsEnabled() && (ch == null || ch.importance != NotificationManager.IMPORTANCE_NONE)
+    } catch (_: Exception) {
+        true // Unknown: do not show a false warning.
     }
 
     private fun openApp(ctx: Context, serverId: String? = null): PendingIntent = PendingIntent.getActivity(

@@ -31,7 +31,7 @@ fun HistoryScreen() {
 
     // Read on a background thread; null while loading.
     val events by produceState<List<Event>?>(null, version, serverFilter) {
-        value = withContext(Dispatchers.IO) { HistoryDb.get(ctx).list(2000, serverFilter) }
+        value = withContext(Dispatchers.IO) { runCatching { HistoryDb.get(ctx).list(2000, serverFilter) }.getOrDefault(emptyList()) }
     }
     val outages = remember(events) { events?.let { Outages.from(it) } }
 

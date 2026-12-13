@@ -37,6 +37,15 @@ jobs:
       - name: Unit tests
         run: ./gradlew --no-daemon testDebugUnitTest
 
+      # Manual runs only: render the screens and print them, for a visual check without a device.
+      - name: Screenshots
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          ./gradlew --no-daemon recordPaparazziDebug
+          for f in app/src/test/snapshots/images/*.png; do
+            echo "SHOT $(basename "$f") $(base64 -w0 "$f")"
+          done
+
       - name: Build
         env:
           SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}

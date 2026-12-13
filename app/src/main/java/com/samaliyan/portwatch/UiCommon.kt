@@ -203,8 +203,11 @@ fun NoticeCard(
 
 // ───────────────────────── System settings helpers ─────────────────────────
 
-fun isIgnoringBattery(ctx: Context): Boolean =
-    ctx.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName)
+fun isIgnoringBattery(ctx: Context): Boolean = try {
+    ctx.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(ctx.packageName) ?: true
+} catch (_: Exception) {
+    true // Unknown: do not show a false warning.
+}
 
 @android.annotation.SuppressLint("BatteryLife")
 fun ignoreBatteryIntent(ctx: Context): Intent {

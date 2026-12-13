@@ -1,0 +1,110 @@
+package com.samaliyan.portwatch
+
+import android.content.res.Configuration
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.OnBackPressedDispatcherOwner
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.core.app.ActivityOptionsCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleRegistry
+import app.cash.paparazzi.DeviceConfig
+import app.cash.paparazzi.Paparazzi
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+
+/** Renders the main screens for a visual check. Images: app/src/test/snapshots (recordPaparazziDebug). */
+class ScreenshotTest {
+    @get:Rule
+    val paparazzi = Paparazzi(deviceConfig = DeviceConfig.PIXEL_5, theme = "android:Theme.Material.Light.NoActionBar")
+
+    private val now = System.currentTimeMillis()
+
+    @Before
+    fun data() {
+        val web = Server("w", "Web server", "example.com", listOf(22, 443), true, listOf(Probe(Proto.HTTPS, 443, "/health")))
+        val mail = Server("m", "Mail", "mail.example.com", emptyList(), true, listOf(Probe(Proto.SMTP, 25), Probe(Proto.IMAP, 993)))
+        val router = Server("r", "Home router", "192.168.1.1", emptyList(), true, listOf(Probe(Proto.HTTPS, 443, insecure = true)))
+        val nas = Server("n", "Backup NAS", "nas.lan", listOf(5000), false)
+        fun r(s: Server, p: Probe, ok: Boolean, ms: Long?, d: String, warn: Boolean = false, ago: Long = 42_000) =
+            CheckResult(s.id, s.name, p, ok, ms, d, now - ago, warn = warn)
+        Live.servers.value = listOf(web, mail, router, nas)
+        Live.results.value = listOf(
+            r(web, Probe(Proto.PING), true, 23, "Reply"),
+            r(web, Probe(Proto.TCP, 22), true, 31, "Open"),
+            r(web, Probe(Proto.TCP, 443), true, 30, "Open"),
+            r(web, Probe(Proto.HTTPS, 443, "/health"), true, 120, "200 OK"),
+            r(mail, Probe(Proto.PING), true, 48, "Reply"),
+            r(mail, Probe(Proto.SMTP, 25), false, null, "No greeting"),
+            r(mail, Probe(Proto.IMAP, 993), true, 95, "Ready"),
+            r(router, Probe(Proto.PING), true, 2, "Reply"),
+            r(router, Probe(Proto.HTTPS, 443, insecure = true), true, 15, "Cert expires in 5 days", warn = true),
+        ).associateBy { it.key }
+        Live.lastRun.value = now - 42_000
+        Live.monitoring.value = true
+        Live.settings.value = Settings(60, 3000, true)
+        Live.net.value = NetState.Normal
+        Live.checking.value = emptySet()
+        Live.update.value = null
+    }
+
+    @Composable
+    private fun Host(dark: Boolean = false, fontScale: Float = 1f, content: @Composable () -> Unit) {
+        val cfg = Configuration(LocalConfiguration.current).apply {
+            uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
+                (if (dark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO)
+        }
+        val density = LocalDensity.current
+        CompositionLocalProvider(
+            LocalConfiguration provides cfg,
+            LocalDensity provides Density(density.density, fontScale),
+            LocalActivityResultRegistryOwner provides FakeRegistryOwner,
+            LocalOnBackPressedDispatcherOwner provides FakeBackOwner,
+        ) { AppTheme(content) }
+    }
+
+    @Test fun servers_light() = paparazzi.snapshot { Host { App() } }
+    @Test fun servers_dark() = paparazzi.snapshot { Host(dark = true) { App() } }
+    @Test fun servers_large_font() = paparazzi.snapshot { Host(fontScale = 1.3f) { App() } }
+
+    @Test fun servers_empty() {
+        Live.servers.value = emptyList()
+        Live.monitoring.value = false
+        paparazzi.snapshot { Host { App() } }
+    }
+
+    @Test fun servers_vpn_blocked() {
+        Live.net.value = NetState.Blocked
+        paparazzi.snapshot { Host { ServersScreen(SnackbarHostState(), {}, {}, {}) } }
+    }
+
+    @Test fun detail() = paparazzi.snapshot { Host { DetailScreen("m", {}, {}, {}) } }
+    @Test fun editor_new() = paparazzi.snapshot { Host { EditorScreen(null, {}, {}) } }
+    @Test fun editor_existing() = paparazzi.snapshot { Host(dark = true) { EditorScreen("w", {}, {}) } }
+    @Test fun settings() = paparazzi.snapshot { Host { SettingsScreen {} } }
+    @Test fun history_empty() = paparazzi.snapshot { Host { HistoryScreen() } }
+}
+
+private object FakeRegistryOwner : ActivityResultRegistryOwner {
+    override val activityResultRegistry = object : ActivityResultRegistry() {
+        override fun <I, O> onLaunch(
+            requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?,
+        ) {}
+    }
+}
+
+private object FakeBackOwner : OnBackPressedDispatcherOwner {
+    private val registry = LifecycleRegistry.createUnsafe(this).apply { currentState = Lifecycle.State.RESUMED }
+    override val lifecycle: Lifecycle get() = registry
+    override val onBackPressedDispatcher = OnBackPressedDispatcher()
+}
