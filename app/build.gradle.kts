@@ -77,3 +77,10 @@ dependencies {
     // Real org.json for unit tests (the Android one is only a stub on the JVM).
     testImplementation("org.json:json:20240303")
 }
+
+tasks.withType<Test>().configureEach {
+    testLogging {
+        events("failed")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
+}
