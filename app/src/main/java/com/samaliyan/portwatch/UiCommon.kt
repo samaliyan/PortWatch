@@ -26,7 +26,9 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -268,3 +270,7 @@ object AppIcons {
         )
     }
 }
+
+/** For addresses, ports and tokens: always left to right, also in Persian ("22, 443", not "443 ,22"). */
+val ltrText: TextStyle
+    @Composable get() = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr)

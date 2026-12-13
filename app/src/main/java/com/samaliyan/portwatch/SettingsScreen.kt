@@ -184,7 +184,7 @@ fun SettingsScreen(onShowUpdate: () -> Unit) {
                 settings.internetCheck, { apply(settings.copy(internetCheck = it)) },
             )
             if (settings.internetCheck) {
-                ActionRow(t("Reference servers"), settings.internetHosts) { dialog = Dialog.Hosts }
+                ActionRow(t("Reference servers"), Tr.iso(settings.internetHosts)) { dialog = Dialog.Hosts }
             }
 
             SectionTitle(t("Alerts"))
@@ -399,7 +399,7 @@ private fun IntervalDialog(current: Int, onDismiss: () -> Unit, onSave: (Int) ->
         title = { Text(t("Check every")) },
         text = {
             OutlinedTextField(
-                text, { text = it }, label = { Text(t("Seconds")) }, singleLine = true, isError = bad,
+                text, { text = it }, label = { Text(t("Seconds")) }, singleLine = true, textStyle = ltrText, isError = bad,
                 supportingText = { Text(t("From %d seconds to 24 hours (%d)", Store.MIN_INTERVAL, Store.MAX_INTERVAL)) },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             )
@@ -433,7 +433,7 @@ private fun HostsDialog(current: String, onDismiss: () -> Unit, onSave: (String)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(t("Well-known servers that are almost never down. The internet counts as working when any of them answers."))
                 OutlinedTextField(
-                    text, { text = it; error = null }, label = { Text(t("host:port, separated by commas")) },
+                    text, { text = it; error = null }, label = { Text(t("host:port, separated by commas")) }, textStyle = ltrText,
                     isError = error != null, supportingText = error?.let { e -> { Text(e) } },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
                     modifier = Modifier.fillMaxWidth(),
@@ -538,13 +538,13 @@ private fun TelegramDialog(current: RemoteSettings, onDismiss: () -> Unit, onSav
         )
         LaunchedEffect(tokenState.text) { error = null }
         OutlinedSecureTextField(
-            tokenState, label = { Text(t("Bot token")) },
+            tokenState, label = { Text(t("Bot token")) }, textStyle = ltrText,
             textObfuscationMode = if (show) TextObfuscationMode.Visible else TextObfuscationMode.RevealLastTyped,
             trailingIcon = { TextButton(onClick = { show = !show }) { Text(if (show) t("Hide") else t("Show")) } },
             modifier = Modifier.fillMaxWidth(),
         )
         OutlinedTextField(
-            chat, { chat = it; error = null }, label = { Text(t("Chat id")) }, singleLine = true,
+            chat, { chat = it; error = null }, label = { Text(t("Chat id")) }, singleLine = true, textStyle = ltrText,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
             modifier = Modifier.fillMaxWidth(),
         )
@@ -582,7 +582,7 @@ private fun WebhookDialog(current: RemoteSettings, onDismiss: () -> Unit, onSave
             style = MaterialTheme.typography.bodyMedium,
         )
         OutlinedTextField(
-            url, { url = it; error = null }, label = { Text(t("URL")) }, placeholder = { Text("https://") }, singleLine = true,
+            url, { url = it; error = null }, label = { Text(t("URL")) }, textStyle = ltrText, placeholder = { Text("https://") }, singleLine = true,
             isError = error != null,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
             modifier = Modifier.fillMaxWidth(),

@@ -121,6 +121,7 @@ fun EditorScreen(serverId: String?, onClose: () -> Unit, onSaved: (Server) -> Un
                     host,
                     { host = it; hostError = null },
                     label = { Text(t("IP address or hostname")) },
+                    textStyle = ltrText,
                     isError = hostError != null,
                     supportingText = { Text(hostError ?: t("Example: 203.0.113.10 or example.com. A pasted URL also works.")) },
                     singleLine = true,
@@ -205,6 +206,7 @@ fun EditorScreen(serverId: String?, onClose: () -> Unit, onSaved: (Server) -> Un
                     portsText,
                     { portsText = it; portsError = null; formError = null },
                     label = { Text(t("TCP ports")) },
+                    textStyle = ltrText,
                     placeholder = { Text("22, 443") },
                     isError = portsError != null,
                     supportingText = { Text(portsError ?: t("Is the port open? Like \"telnet host port\". Separate with commas.")) },
@@ -397,17 +399,17 @@ private fun CheckDialog(initial: Probe?, existing: Set<String>, onDismiss: () ->
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 OutlinedTextField(
-                    port, { port = it; error = null }, label = { Text(t("Port")) }, singleLine = true,
+                    port, { port = it; error = null }, label = { Text(t("Port")) }, singleLine = true, textStyle = ltrText,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (proto.hasPath) OutlinedTextField(
-                    arg, { arg = it; error = null }, label = { Text(t("Path")) }, placeholder = { Text("/") }, singleLine = true,
+                    arg, { arg = it; error = null }, label = { Text(t("Path")) }, textStyle = ltrText, placeholder = { Text("/") }, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (proto.hasName) OutlinedTextField(
-                    arg, { arg = it; error = null }, label = { Text(t("Name to look up")) },
+                    arg, { arg = it; error = null }, label = { Text(t("Name to look up")) }, textStyle = ltrText,
                     placeholder = { Text(Checker.DEFAULT_DNS_NAME) }, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
                     modifier = Modifier.fillMaxWidth(),
@@ -426,20 +428,20 @@ private fun CheckDialog(initial: Probe?, existing: Set<String>, onDismiss: () ->
                             modifier = Modifier.fillMaxWidth(),
                         )
                         OutlinedTextField(
-                            status, { status = it; error = null }, label = { Text(t("Expected status")) },
+                            status, { status = it; error = null }, label = { Text(t("Expected status")) }, textStyle = ltrText,
                             placeholder = { Text("200") }, singleLine = true,
                             supportingText = { Text(t("Empty: any normal answer.")) },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         OutlinedTextField(
-                            slow, { slow = it; error = null }, label = { Text(t("Warn when slower than (ms)")) },
+                            slow, { slow = it; error = null }, label = { Text(t("Warn when slower than (ms)")) }, textStyle = ltrText,
                             placeholder = { Text("2000") }, singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         OutlinedTextField(
-                            header, { header = it; error = null }, label = { Text(t("Request headers")) },
+                            header, { header = it; error = null }, label = { Text(t("Request headers")) }, textStyle = ltrText,
                             placeholder = { Text("Authorization: Bearer …") }, minLines = 2,
                             supportingText = { Text(t("One per line, Name: value. Stored on this phone and included in QR codes.")) },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
