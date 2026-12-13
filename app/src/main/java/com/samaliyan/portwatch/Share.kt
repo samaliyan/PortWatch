@@ -69,7 +69,6 @@ object Share {
     fun sane(s: Server): Boolean =
         Input.host(s.host) is Input.Parsed.Ok && s.name.length <= 200 && s.group.length <= 40 &&
             s.checks.all { p -> Input.headers(p.header) is Input.Parsed.Ok && p.arg.length <= 2000 && p.keyword.length <= 200 }
-    }
 
     private fun inflate(bytes: ByteArray): String {
         val inf = Inflater(true)
