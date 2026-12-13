@@ -37,7 +37,8 @@ object Input {
         var path: String? = null
         val slash = s.indexOfFirst { it == '/' || it == '?' || it == '#' }
         if (slash >= 0) {
-            path = s.substring(slash).takeIf { it.startsWith("/") && it.length > 1 }
+            // Keep the query ("/status?full"), drop the fragment, which never reaches the server.
+            path = s.substring(slash).substringBefore('#').takeIf { it.startsWith("/") && it.length > 1 }
             s = s.substring(0, slash)
         }
         s = s.substringAfterLast('@') // user:pass@host

@@ -16,7 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -151,7 +151,7 @@ fun App() {
                                 Icon(
                                     when (t) {
                                         Tab.Servers -> Icons.Default.Home
-                                        Tab.History -> Icons.Default.List
+                                        Tab.History -> Icons.AutoMirrored.Filled.List
                                         Tab.Settings -> Icons.Default.Settings
                                     }, null
                                 )

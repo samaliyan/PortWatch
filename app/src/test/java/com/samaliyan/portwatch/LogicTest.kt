@@ -22,11 +22,11 @@ class InputTest {
     }
 
     @Test fun pastedUrls() {
-        val h = ok("https://example.com:8443/health?x=1")
+        val h = ok("https://example.com:8443/health?x=1#top")
         assertEquals("example.com", h.host)
         assertEquals(8443, h.port)
         assertEquals("https", h.scheme)
-        assertEquals("/health", h.path)
+        assertEquals("/health?x=1", h.path)
         val v6 = ok("http://[2001:db8::1]:8080/")
         assertEquals("2001:db8::1", v6.host)
         assertEquals(8080, v6.port)
