@@ -260,6 +260,8 @@ private fun ServerCard(
     Card(
         onClick = onOpen,
         modifier = modifier.fillMaxWidth().semantics { stateDescription = state },
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(Modifier.padding(start = 16.dp, top = 12.dp, bottom = 14.dp, end = 4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
