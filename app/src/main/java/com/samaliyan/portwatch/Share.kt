@@ -29,9 +29,15 @@ object Share {
     /** Largest link that still fits in one QR code (version 40, low error correction, byte mode). */
     const val MAX_LENGTH = 2900
 
+    /** A link or QR code holds at most this many servers; a file import has no such limit. */
+    const val MAX_SERVERS = 300
+
     fun encode(servers: List<Server>): String {
-        // Mute state is personal; groups and checks travel.
-        val json = ServerJson.encode(servers.map { it.copy(mutedUntil = 0) }).toByteArray(Charsets.UTF_8)
+        // Mute state is personal; groups and checks travel. Request headers may hold passwords or API keys:
+        // a QR code is easily seen or forwarded, so they stay on this phone (an exported file keeps them).
+        val json = ServerJson.encode(
+            servers.map { s -> s.copy(mutedUntil = 0, checks = s.checks.map { it.copy(header = "") }) }
+        ).toByteArray(Charsets.UTF_8)
         val d = Deflater(Deflater.BEST_COMPRESSION, true)
         d.setInput(json)
         d.finish()
@@ -47,6 +53,7 @@ object Share {
         val s = text.trim()
         val json = if (s.startsWith(PREFIX, ignoreCase = true)) {
             val data = s.substring(PREFIX.length).substringBefore('&')
+            if (data.length > 200_000) return null
             try {
                 inflate(Base64.getUrlDecoder().decode(data))
             } catch (_: Exception) {
@@ -54,7 +61,14 @@ object Share {
             }
         } else if (s.startsWith("[")) s else return null
         val list = ServerJson.decode(json)
-        return list.servers.takeIf { !list.broken && it.isNotEmpty() }
+        if (list.broken) return null
+        return list.servers.filter { sane(it) }.take(MAX_SERVERS).takeIf { it.isNotEmpty() }
+    }
+
+    /** What a hand-made link could hold but the editor would never save. */
+    fun sane(s: Server): Boolean =
+        Input.host(s.host) is Input.Parsed.Ok && s.name.length <= 200 && s.group.length <= 40 &&
+            s.checks.all { p -> Input.headers(p.header) is Input.Parsed.Ok && p.arg.length <= 2000 && p.keyword.length <= 200 }
     }
 
     private fun inflate(bytes: ByteArray): String {
@@ -95,24 +109,38 @@ object Qr {
     fun read(file: File): String? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.path, bounds)
-        return read { sample -> BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample }) }
-            .takeIf { bounds.outWidth > 0 }
+        return read(bounds.outWidth, bounds.outHeight) { sample ->
+            BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
+        }
     }
 
-    fun read(bytes: ByteArray): String? =
-        read { sample -> BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) }
+    fun read(bytes: ByteArray): String? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        return read(bounds.outWidth, bounds.outHeight) { sample ->
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        }
+    }
 
-    private fun read(load: (Int) -> Bitmap?): String? {
-        for (sample in listOf(2, 1, 4)) {
-            val bmp = try {
-                load(sample)
-            } catch (_: OutOfMemoryError) {
-                null
-            } ?: continue
+    /** Sample sizes to try: first about 1600 px on the long side (enough for a QR code), then sharper, then smaller. */
+    fun samples(width: Int, height: Int): List<Int> {
+        var s = 1
+        while (maxOf(width, height) / (s * 2) >= 1600) s *= 2
+        return listOf(s, s / 2, s * 2).filter { it >= 1 && maxOf(width, height) / it <= 4000 }.distinct()
+    }
+
+    private fun read(width: Int, height: Int, load: (Int) -> Bitmap?): String? {
+        if (width <= 0 || height <= 0) return null
+        for (sample in samples(width, height)) {
             try {
-                decode(bmp)?.let { return it }
-            } finally {
-                bmp.recycle()
+                val bmp = load(sample) ?: continue
+                try {
+                    decode(bmp)?.let { return it }
+                } finally {
+                    bmp.recycle()
+                }
+            } catch (_: OutOfMemoryError) {
+                // Too big for this phone at this size: try the next one.
             }
         }
         return null

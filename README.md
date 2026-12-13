@@ -31,7 +31,7 @@ and nothing is counted or alerted.
 - **Server details**: uptime for 24 h / 7 days / 30 days, a response-time chart with failed
   checks marked, recent outages, mute alerts (1 h, 8 h, 24 h or until turned back on), and
   sharing by QR code.
-- **Background monitoring**: checks at the chosen interval (30 s to 24 h) and alerts on changes.
+- **Background monitoring**: checks at the chosen interval (10 s to 24 h) and alerts on changes.
   It keeps the processor awake so checks run on time; turn battery optimization off for
   PortWatch for reliable alerts (Settings → Reliability shows what is missing).
 - **History**: outages with their duration, or every up/down change, per server.
@@ -43,7 +43,9 @@ and nothing is counted or alerted.
 - **Home-screen widget** with the overall status and up to 5 servers, and a **quick settings
   tile** to turn monitoring on or off.
 - **Sharing**: Settings → Share servers by QR code / Scan QR code (a photo or a screenshot),
-  or the `portwatch://import` link; an import always asks first. Export/import as a file too.
+  or the `portwatch://import` link; a code or link always asks before adding. Request headers
+  are left out of codes and links (they may hold passwords) but kept in exported files.
+  Export/import as a file too.
 - **Language**: English or Persian (right to left, Persian digits, Solar Hijri dates), or the
   phone's language.
 - **Settings**: interval, timeout, the internet check, alert rules, language, data, updates.

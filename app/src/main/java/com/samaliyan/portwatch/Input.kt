@@ -137,7 +137,8 @@ object Input {
             if (name.isEmpty() || !name.all { it.code in 33..126 && it != ':' }) {
                 return Parsed.Error(t("Each header line needs the form Name: value"))
             }
-            if (l.any { it == '\r' || it.code < 32 && it != '\t' }) return Parsed.Error(t("Each header line needs the form Name: value"))
+            // Only plain ASCII: the HTTP stack refuses other characters in a header.
+            if (l.any { it.code > 126 || it.code < 32 && it != '\t' }) return Parsed.Error(t("Header values can only use English letters, digits and symbols."))
         }
         return Parsed.Ok(lines.joinToString("\n"))
     }

@@ -52,6 +52,14 @@ object Format {
         return faDigits("${j.day} ${Jalali.MONTHS[j.month - 1]} ${j.year}")
     }
 
+    /** "14:30" today, else "14 Dec 2026 14:30" (Solar Hijri in Persian). */
+    fun at(t0: Long, now: Long): String {
+        val a = Calendar.getInstance().apply { timeInMillis = t0 }
+        val b = Calendar.getInstance().apply { timeInMillis = now }
+        val today = a.get(Calendar.YEAR) == b.get(Calendar.YEAR) && a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR)
+        return if (today) clock(t0) else date(t0) + " " + clock(t0)
+    }
+
     /** "Today", "Yesterday" or the date, for grouping history. */
     fun day(t0: Long, now: Long): String {
         val a = Calendar.getInstance().apply { timeInMillis = t0 }

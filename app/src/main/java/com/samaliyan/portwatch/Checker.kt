@@ -232,7 +232,10 @@ object Checker {
             conn.readTimeout = timeoutMs
             conn.setRequestProperty("User-Agent", "PortWatch")
             conn.setRequestProperty("Connection", "close")
-            for ((k, v) in Input.headerLines(probe.header)) conn.setRequestProperty(k, v)
+            // Accept-Encoding is left to the HTTP stack: set by hand, it would hand over compressed bytes.
+            for ((k, v) in Input.headerLines(probe.header)) {
+                if (!k.equals("Accept-Encoding", ignoreCase = true)) conn.setRequestProperty(k, v)
+            }
             if (conn is HttpsURLConnection && probe.insecure) {
                 conn.sslSocketFactory = trustAll.socketFactory
                 conn.hostnameVerifier = HostnameVerifier { _, _ -> true }
@@ -247,7 +250,7 @@ object Checker {
             val up = if (expected != null) code == expected else code < 400 || code == 401
             if (!up) return result(server, probe, false, null, if (expected != null) "Status $code, expected $expected" else text)
             if (probe.keyword.isNotEmpty()) {
-                val body = readBody(conn, code)
+                val body = readBody(conn, code, start + timeoutMs * 2_000_000L)
                 if (!body.contains(probe.keyword, ignoreCase = true)) return result(server, probe, false, null, en("Text not found"))
             }
             val slow = probe.slowMs?.let { ms > it } == true
@@ -265,15 +268,18 @@ object Checker {
         }
     }
 
-    /** The page as text, at most 1 MB, in the charset the server names (UTF-8 if none). */
-    private fun readBody(conn: HttpURLConnection, code: Int): String {
+    /**
+     * The page as text, at most 1 MB, in the charset the server names (UTF-8 if none).
+     * Stops at [deadline] (nanoTime): a server sending a byte at a time must not hold the thread for hours.
+     */
+    private fun readBody(conn: HttpURLConnection, code: Int, deadline: Long): String {
         val stream = (if (code >= 400) conn.errorStream else conn.inputStream) ?: return ""
         val charset = conn.contentType?.let { Regex("charset=([^;\\s]+)", RegexOption.IGNORE_CASE).find(it)?.groupValues?.get(1) }
             ?.let { runCatching { charset(it.trim('"')) }.getOrNull() } ?: Charsets.UTF_8
         stream.use { input ->
             val out = ByteArrayOutputStream()
             val buf = ByteArray(16 * 1024)
-            while (out.size() < 1_000_000) {
+            while (out.size() < 1_000_000 && System.nanoTime() < deadline) {
                 val n = input.read(buf)
                 if (n < 0) break
                 out.write(buf, 0, n)

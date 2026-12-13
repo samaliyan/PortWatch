@@ -266,7 +266,7 @@ fun EditorScreen(serverId: String?, onClose: () -> Unit, onSaved: (Server) -> Un
     editingCheck?.let { idx ->
         CheckDialog(
             initial = checks.getOrNull(idx),
-            existing = checks.filterIndexed { j, _ -> j != idx }.map { it.code }.toSet(),
+            existing = checks.filterIndexed { j, _ -> j != idx }.map { it.label }.toSet(),
             onDismiss = { editingCheck = null },
             onSave = { c ->
                 checksJson = encodeChecks(if (idx in checks.indices) checks.mapIndexed { j, o -> if (j == idx) c else o } else checks + c)
@@ -362,7 +362,8 @@ private fun CheckDialog(initial: Probe?, existing: Set<String>, onDismiss: () ->
             }
             probe = probe.copy(keyword = keyword.trim().take(200), expectStatus = st, header = hd, slowMs = sl)
         }
-        if (probe.code in existing) { error = t("This check is already added."); return null }
+        // By label: two checks that differ only in advanced options would look the same in lists and history.
+        if (probe.label in existing) { error = t("This check is already added."); return null }
         return probe
     }
 
@@ -443,7 +444,7 @@ private fun CheckDialog(initial: Probe?, existing: Set<String>, onDismiss: () ->
                         OutlinedTextField(
                             header, { header = it; error = null }, label = { Text(t("Request headers")) }, textStyle = ltrText,
                             placeholder = { Text("Authorization: Bearer …") }, minLines = 2,
-                            supportingText = { Text(t("One per line, Name: value. Stored on this phone and included in QR codes.")) },
+                            supportingText = { Text(t("One per line, Name: value. Not included in QR codes; included in exported files.")) },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
                             modifier = Modifier.fillMaxWidth(),
                         )

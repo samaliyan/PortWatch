@@ -44,7 +44,7 @@ fun QrDialog(servers: List<Server>, onDismiss: () -> Unit) {
                         )
                     }
                     Text(
-                        t("On the other phone, open PortWatch → Settings → Scan QR code. Telegram and webhook settings are not included."),
+                        t("On the other phone, open PortWatch → Settings → Scan QR code. Request headers, Telegram and webhook settings are not included."),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 } else {

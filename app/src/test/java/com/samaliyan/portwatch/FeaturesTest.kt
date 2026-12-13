@@ -259,3 +259,49 @@ class SummaryTest {
         assertEquals("Not checked yet", Summary.of(listOf(a), emptyMap(), NetState.Normal).headline)
     }
 }
+
+class AuditFixesTest {
+    @Test fun qrSampleSizes() {
+        assertEquals(listOf(1), Qr.samples(800, 600))
+        assertEquals(listOf(2, 1, 4), Qr.samples(4000, 3000))
+        // A 100 MP photo never decodes at full size.
+        assertEquals(listOf(4, 8), Qr.samples(12000, 9000))
+    }
+
+    @Test fun headersStayOffQrCodes() {
+        val s = Server(
+            id = "a", name = "API", host = "api.example.com", ports = emptyList(), ping = false,
+            checks = listOf(Probe(Proto.HTTPS, 443, "/", header = "Authorization: Bearer secret")),
+        )
+        val link = Share.encode(listOf(s))
+        val back = Share.decode(link)!!.single()
+        assertEquals("", back.checks.single().header)
+        assertFalse(Share.fileJson(listOf(s)).isEmpty())
+        assertTrue("an exported file keeps them", Share.fileJson(listOf(s)).contains("secret"))
+    }
+
+    @Test fun handMadeLinksAreChecked() {
+        assertNull(Share.decode("""[{"id":"x","name":"X","host":"bad host!","ports":[22],"ping":true}]"""))
+        assertNull(Share.decode(Share.PREFIX + "A".repeat(200_001)))
+        val ok = Share.decode("""[{"id":"x","name":"X","host":"bad host!","ports":[22],"ping":true},""" +
+            """{"id":"y","name":"Y","host":"example.com","ports":[22],"ping":true}]""")!!
+        assertEquals(listOf("y"), ok.map { it.id })
+    }
+
+    @Test fun headerValuesMustBeAscii() {
+        assertTrue(Input.headers("X-User: علی") is Input.Parsed.Error)
+        assertTrue(Input.headers("X-A: 1\r\nX-B: 2") is Input.Parsed.Ok) // lines() splits \r\n
+        assertTrue(Input.headers("X-A: tab\tok") is Input.Parsed.Ok)
+    }
+
+    @Test fun searchTakesPersianDigits() {
+        val s = Server(id = "a", name = "Router", host = "192.168.1.1", ports = emptyList(), ping = true)
+        assertTrue(ServerFilter.matches(s, "۱۹۲"))
+    }
+
+    @Test fun muteEndShowsTheDayWhenNotToday() {
+        val now = java.util.Calendar.getInstance().apply { set(2026, 11, 13, 10, 0) }.timeInMillis
+        assertEquals(Format.clock(now + 3_600_000), Format.at(now + 3_600_000, now))
+        assertTrue(Format.at(now + 24 * 3_600_000L, now).length > 5)
+    }
+}

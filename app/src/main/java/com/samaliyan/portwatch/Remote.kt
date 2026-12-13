@@ -4,6 +4,8 @@ import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -18,34 +20,44 @@ import java.net.URLEncoder
 object Remote {
     enum class Kind(val id: String) { Down("down"), StillDown("still_down"), Up("up"), Warning("warning") }
 
-    fun down(ctx: Context, s: Server, downs: List<CheckResult>, downFor: Long?) =
-        send(ctx, if (downFor == null) Kind.Down else Kind.StillDown, s, downs, downFor)
+    fun down(ctx: Context, s: Server, downs: List<CheckResult>, downFor: Long?, silent: Boolean = false) =
+        send(if (downFor == null) Kind.Down else Kind.StillDown, s, downs, downFor, silent)
 
-    fun up(ctx: Context, s: Server, ups: List<CheckResult>) = send(ctx, Kind.Up, s, ups, null)
+    fun up(ctx: Context, s: Server, ups: List<CheckResult>, silent: Boolean = false) = send(Kind.Up, s, ups, null, silent)
 
-    fun warning(ctx: Context, s: Server, r: CheckResult) = send(ctx, Kind.Warning, s, listOf(r), null)
+    fun warning(ctx: Context, s: Server, r: CheckResult, silent: Boolean = false) = send(Kind.Warning, s, listOf(r), null, silent)
 
-    private fun send(ctx: Context, kind: Kind, s: Server, checks: List<CheckResult>, downFor: Long?) {
+    /** Alerts go out one at a time, in order: "back" never arrives before "down", and a burst stays under rate limits. */
+    private val queue = Mutex()
+
+    private fun send(kind: Kind, s: Server, checks: List<CheckResult>, downFor: Long?, silent: Boolean) {
         val r = Live.remote.value
         if (!r.telegramOn && !r.webhookOn) return
         val text = text(kind, s, checks, downFor)
         val json = payload(kind, s, checks, downFor, System.currentTimeMillis(), text)
         AppScope.launch(Dispatchers.IO) {
-            // One retry: a phone that just woke up may need a moment for the network.
-            if (r.telegramOn) retry { telegram(r, text) }
-            if (r.webhookOn) retry { webhook(r.webhookUrl, json) }
+            queue.withLock {
+                if (r.telegramOn) retry { telegram(r, text, silent) }
+                if (r.webhookOn) retry { webhook(r.webhookUrl, json) }
+            }
         }
     }
 
+    /** Waits before a retry: the time Telegram asks for (429), else 5 s for a phone whose network is waking up. */
+    class RetryLater(val seconds: Int) : Exception()
+
     private suspend fun retry(block: () -> Unit) {
-        try {
-            block()
-        } catch (_: Exception) {
-            delay(5_000)
+        for (attempt in 1..3) {
             try {
                 block()
+                return
+            } catch (e: RetryLater) {
+                delay(e.seconds.coerceIn(1, 60) * 1000L)
+            } catch (_: RemoteError) {
+                return // Wrong token, chat or address: trying again cannot help.
             } catch (_: Exception) {
-                // Given up: the alert is still on the phone.
+                if (attempt == 3) return // Given up: the alert is still on the phone.
+                delay(5_000)
             }
         }
     }
@@ -56,7 +68,7 @@ object Remote {
         val check = CheckResult(s.id, s.name, Probe(Proto.PING), true, 12, en("Reply"))
         val text = t("PortWatch test message: alerts will arrive here.")
         try {
-            if (r.telegramOn) telegram(r, text)
+            if (r.telegramOn) telegram(r, text, false)
             if (r.webhookOn) webhook(r.webhookUrl, payload(Kind.Up, s, listOf(check), null, System.currentTimeMillis(), text).put("test", true))
             null
         } catch (e: RemoteError) {
@@ -68,25 +80,34 @@ object Remote {
 
     class RemoteError(message: String) : Exception(message)
 
-    private fun telegram(r: RemoteSettings, text: String) {
+    private fun telegram(r: RemoteSettings, text: String, silent: Boolean) {
         val url = URL("https://api.telegram.org/bot${r.telegramToken}/sendMessage")
+        // Telegram takes at most 4096 characters.
         val body = "chat_id=" + URLEncoder.encode(r.telegramChat, "UTF-8") +
-            "&disable_web_page_preview=true&text=" + URLEncoder.encode(text, "UTF-8")
-        val code = post(url, "application/x-www-form-urlencoded", body)
+            "&disable_web_page_preview=true&disable_notification=$silent&text=" + URLEncoder.encode(text.take(4000), "UTF-8")
+        val code = post(url, "application/x-www-form-urlencoded", body) { conn ->
+            conn.getHeaderField("Retry-After")?.trim()?.toIntOrNull()
+        }
         when {
-            code in 200..299 -> {}
-            code == 401 || code == 404 -> throw RemoteError(t("Telegram did not accept the bot token."))
-            code == 400 || code == 403 -> throw RemoteError(t("Telegram did not accept the chat. Send /start to the bot, or add it to the group."))
-            else -> throw RemoteError(t("Telegram answered with status %s.", code.toString()))
+            code.first in 200..299 -> {}
+            code.first == 429 -> throw RetryLater(code.second ?: 5)
+            code.first == 401 || code.first == 404 -> throw RemoteError(t("Telegram did not accept the bot token."))
+            code.first == 400 || code.first == 403 -> throw RemoteError(t("Telegram did not accept the chat. Send /start to the bot, or add it to the group."))
+            code.first >= 500 -> throw java.io.IOException("Telegram ${code.first}")
+            else -> throw RemoteError(t("Telegram answered with status %s.", code.first.toString()))
         }
     }
 
     private fun webhook(address: String, json: JSONObject) {
-        val code = post(URL(address), "application/json; charset=utf-8", json.toString())
-        if (code !in 200..299) throw RemoteError(t("The webhook answered with status %s.", code.toString()))
+        val code = post(URL(address), "application/json; charset=utf-8", json.toString()) { null }.first
+        when {
+            code in 200..299 -> {}
+            code == 429 || code >= 500 -> throw java.io.IOException("Webhook $code")
+            else -> throw RemoteError(t("The webhook answered with status %s.", code.toString()))
+        }
     }
 
-    private fun post(url: URL, type: String, body: String): Int {
+    private fun post(url: URL, type: String, body: String, extra: (HttpURLConnection) -> Int?): Pair<Int, Int?> {
         val conn = url.openConnection() as HttpURLConnection
         try {
             conn.requestMethod = "POST"
@@ -97,7 +118,8 @@ object Remote {
             conn.setRequestProperty("Content-Type", type)
             conn.setRequestProperty("User-Agent", "PortWatch")
             conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            return conn.responseCode
+            val code = conn.responseCode
+            return code to extra(conn)
         } finally {
             conn.disconnect()
         }

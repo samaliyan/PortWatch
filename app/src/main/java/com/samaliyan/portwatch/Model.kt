@@ -321,6 +321,8 @@ object Live {
 object Store {
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("portwatch", Context.MODE_PRIVATE)
     private fun states(ctx: Context) = ctx.getSharedPreferences("portwatch_state", Context.MODE_PRIVATE)
+    /** The bot token and webhook address. Left out of Android backups (res/xml/backup_rules.xml). */
+    private fun secret(ctx: Context) = ctx.getSharedPreferences("portwatch_secret", Context.MODE_PRIVATE)
 
     const val MIN_INTERVAL = 10
     const val MAX_INTERVAL = 24 * 3600
@@ -354,10 +356,11 @@ object Store {
             internetCheck = p.getBoolean("internetCheck", true),
             internetHosts = p.getString("internetHosts", null) ?: Settings.DEFAULT_INTERNET_HOSTS,
         )
+        val sp = secret(ctx)
         Live.remote.value = RemoteSettings(
-            telegramToken = p.getString("tgToken", "") ?: "",
-            telegramChat = p.getString("tgChat", "") ?: "",
-            webhookUrl = p.getString("webhook", "") ?: "",
+            telegramToken = sp.getString("tgToken", "") ?: "",
+            telegramChat = sp.getString("tgChat", "") ?: "",
+            webhookUrl = sp.getString("webhook", "") ?: "",
         )
         Live.monitoring.value = p.getBoolean("monitoring", false)
         Live.results.value = loadResults(ctx, list.servers)
@@ -421,7 +424,7 @@ object Store {
     @Synchronized
     fun saveRemote(ctx: Context, r: RemoteSettings) {
         val v = r.copy(telegramToken = r.telegramToken.trim(), telegramChat = r.telegramChat.trim(), webhookUrl = r.webhookUrl.trim())
-        prefs(ctx).edit()
+        secret(ctx).edit()
             .putString("tgToken", v.telegramToken)
             .putString("tgChat", v.telegramChat)
             .putString("webhook", v.webhookUrl)
@@ -474,8 +477,10 @@ object Store {
     /** Failed rounds in a row for a check, and when the first of them happened. */
     fun failures(ctx: Context, key: String) = states(ctx).getInt("$key#fails", 0)
     fun failingSince(ctx: Context, key: String) = states(ctx).getLong("$key#since", 0L)
-    fun setFailures(ctx: Context, key: String, n: Int, since: Long) =
-        states(ctx).edit().putInt("$key#fails", n).putLong("$key#since", since).apply()
+    /** When the last failure was counted toward [failures]. */
+    fun lastFailure(ctx: Context, key: String) = states(ctx).getLong("$key#at", 0L)
+    fun setFailures(ctx: Context, key: String, n: Int, since: Long, at: Long = 0L) =
+        states(ctx).edit().putInt("$key#fails", n).putLong("$key#since", since).putLong("$key#at", at).apply()
 
     /** Last time an alert (first or repeated) was sent for a server. */
     fun lastAlert(ctx: Context, serverId: String) = states(ctx).getLong("alert|$serverId", 0L)
@@ -486,7 +491,7 @@ object Store {
         val s = states(ctx)
         val e = s.edit()
         s.all.keys.filter {
-            val base = it.removeSuffix("#warn").removeSuffix("#fails").removeSuffix("#since")
+            val base = it.removeSuffix("#warn").removeSuffix("#fails").removeSuffix("#since").removeSuffix("#at")
             (base.startsWith("$serverId|") && (keys == null || base in keys)) || (keys == null && it == "alert|$serverId")
         }.forEach { e.remove(it) }
         e.apply()

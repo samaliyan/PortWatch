@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 and older. The Telegram token and webhook address stay on this phone. -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="portwatch_secret.xml" />
+</full-backup-content>

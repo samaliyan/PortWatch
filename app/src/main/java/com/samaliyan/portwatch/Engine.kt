@@ -1,6 +1,7 @@
 package com.samaliyan.portwatch
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -39,19 +40,52 @@ object Engine {
 
     /** Starts a check from the UI. Survives leaving the screen. */
     fun checkNow(ctx: Context, serverId: String? = null): Job =
-        AppScope.launch { check(ctx.applicationContext, serverId) }
+        AppScope.launch {
+            try {
+                check(ctx.applicationContext, serverId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // A failed round from a tap must not take the app down; the next round tries again.
+            }
+        }
+
+    /** Full rounds waiting for the lock. A second request while one waits adds nothing (taps, widget). */
+    private val waitingFull = java.util.concurrent.atomic.AtomicInteger(0)
 
     /** Checks all servers, or only [serverId]. Rounds never overlap. */
     suspend fun check(ctx: Context, serverId: String? = null) = withContext(Dispatchers.IO) {
         val app = ctx.applicationContext
         val wanted = Store.servers().filter { serverId == null || it.id == serverId }.map { it.id }.toSet()
         if (wanted.isEmpty()) return@withContext
+        if (serverId == null && waitingFull.getAndIncrement() > 0) {
+            // That round has not started yet, so it will show the same thing this one would.
+            waitingFull.decrementAndGet()
+            return@withContext
+        }
         mark(wanted, +1)
         try {
-            mutex.withLock { round(app, serverId) }
+            mutex.withLock {
+                if (serverId == null) waitingFull.decrementAndGet()
+                round(app, serverId)
+            }
         } finally {
             mark(wanted, -1)
         }
+    }
+
+    /**
+     * Failures closer together than this count once toward "alert after N failures in a row",
+     * so tapping refresh during a short blip does not reach the limit.
+     */
+    const val MIN_FAIL_GAP_MS = 20_000L
+
+    private fun safeAdd(db: HistoryDb, r: CheckResult): Boolean = try {
+        db.add(r)
+        true
+    } catch (_: Exception) {
+        // Alerts matter more than the history; a full disk must not stop them.
+        false
     }
 
     private suspend fun round(app: Context, serverId: String?) {
@@ -115,19 +149,19 @@ object Engine {
             if (r.ok) {
                 if (Store.failures(app, r.key) != 0) Store.setFailures(app, r.key, 0, 0L)
                 if (prev != true) {
-                    db.add(r)
-                    historyChanged = true
+                    historyChanged = safeAdd(db, r) || historyChanged
                     Store.setLastState(app, r.key, true)
                     if (prev == false) upNow.getOrPut(r.serverId) { ArrayList() } += r
                 }
             } else {
                 // Counts as down only after enough failed rounds in a row; the outage starts at the first one.
-                val fails = Store.failures(app, r.key) + 1
-                val since = if (fails == 1) r.time else Store.failingSince(app, r.key).takeIf { it > 0 } ?: r.time
-                Store.setFailures(app, r.key, fails, since)
+                val before = Store.failures(app, r.key)
+                val counted = before > 0 && r.time - Store.lastFailure(app, r.key) < MIN_FAIL_GAP_MS
+                val fails = if (counted) before else before + 1
+                val since = if (fails == 1 && !counted) r.time else Store.failingSince(app, r.key).takeIf { it > 0 } ?: r.time
+                if (!counted) Store.setFailures(app, r.key, fails, since, r.time)
                 if (prev != false && fails >= settings.failuresToAlert) {
-                    db.add(r.copy(time = since))
-                    historyChanged = true
+                    historyChanged = safeAdd(db, r.copy(time = since)) || historyChanged
                     Store.setLastState(app, r.key, false)
                     downNow.getOrPut(r.serverId) { ArrayList() } += r
                 }
@@ -150,35 +184,43 @@ object Engine {
         val quiet = Alerts.inQuietHours(settings, Alerts.minuteOfDay(now))
         for ((id, downs) in downNow) {
             val s = current[id] ?: continue
+            // Muted: no alert now, so none for the recovery either ([Store.lastAlert] stays 0).
             if (s.isMuted(now)) continue
             val allDown = valid.filter { it.serverId == id && !it.ok && !it.skipped }.ifEmpty { downs }
             Notifier.down(app, s, allDown, silent = quiet)
-            Remote.down(app, s, allDown, null)
+            Remote.down(app, s, allDown, null, silent = quiet)
             Store.setLastAlert(app, id, now)
         }
-        if (settings.notifyRecovery) {
-            for ((id, ups) in upNow) {
-                if (id in downNow) continue
-                val s = current[id] ?: continue
-                if (s.isMuted(now)) continue
-                val stillDown = Live.results.value.values.any { it.serverId == id && !it.ok && !it.skipped }
-                if (!stillDown) {
-                    Notifier.up(app, s, ups, silent = quiet)
-                    Remote.up(app, s, ups)
-                }
+        for ((id, ups) in upNow) {
+            if (id in downNow) continue
+            val s = current[id] ?: continue
+            // Only checks that were reported down keep the server down; a first failure below the limit does not.
+            val stillDown = Live.results.value.values.any {
+                it.serverId == id && !it.ok && !it.skipped && Store.lastState(app, it.key) == false
             }
+            if (stillDown) continue
+            val alerted = Store.lastAlert(app, id) > 0
+            Store.setLastAlert(app, id, 0)
+            if (!alerted || s.isMuted(now) || !settings.notifyRecovery) {
+                // No "is back" for a "down" that was never sent; and the old "down" must not stay.
+                Notifier.cancelServer(app, id)
+                continue
+            }
+            Notifier.up(app, s, ups, silent = quiet)
+            Remote.up(app, s, ups, silent = quiet)
         }
-        // Still down: remind every [Settings.repeatMin] minutes.
-        if (settings.repeatMin > 0) {
-            for (s in servers) {
-                val cur = current[s.id] ?: continue
-                if (s.id in downNow || cur.isMuted(now)) continue
-                val down = valid.filter { r -> r.serverId == s.id && !r.ok && !r.skipped && Store.lastState(app, r.key) == false }
-                if (down.isEmpty()) continue
-                if (now - Store.lastAlert(app, s.id) < settings.repeatMin * 60_000L) continue
+        // Still down: tell once if the alert was held back (muted when it went down), then every [Settings.repeatMin] minutes.
+        for (s in servers) {
+            val cur = current[s.id] ?: continue
+            if (s.id in downNow || cur.isMuted(now)) continue
+            val down = valid.filter { r -> r.serverId == s.id && !r.ok && !r.skipped && Store.lastState(app, r.key) == false }
+            if (down.isEmpty()) continue
+            val last = Store.lastAlert(app, s.id)
+            if (last > 0 && (settings.repeatMin == 0 || now - last < settings.repeatMin * 60_000L)) continue
+            run {
                 val since = down.minOf { Store.failingSince(app, it.key).takeIf { t -> t > 0 } ?: it.time }
                 Notifier.down(app, cur, down, silent = quiet, downFor = now - since)
-                Remote.down(app, cur, down, now - since)
+                Remote.down(app, cur, down, now - since, silent = quiet)
                 Store.setLastAlert(app, s.id, now)
             }
         }
@@ -186,7 +228,7 @@ object Engine {
             val s = current[r.serverId] ?: continue
             if (s.isMuted(now)) continue
             Notifier.warning(app, r, silent = quiet)
-            Remote.warning(app, s, r)
+            Remote.warning(app, s, r, silent = quiet)
         }
     }
 
@@ -253,6 +295,12 @@ object Engine {
             Store.forget(app, old.id, drop)
             Live.results.update { it - drop }
             Store.saveResults(app, Live.results.value)
+            // The removed check may have been the one that was down: clear its alert.
+            val stillDown = new.targets().any { Store.lastState(app, CheckResult.key(new.id, it)) == false }
+            if (!stillDown) {
+                Notifier.cancelServer(app, new.id)
+                Store.setLastAlert(app, new.id, 0)
+            }
         }
         if (old.name != new.name) {
             Live.results.update { m -> m.mapValues { (_, r) -> if (r.serverId == new.id) r.copy(serverName = new.name) else r } }

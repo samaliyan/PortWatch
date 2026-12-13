@@ -95,17 +95,22 @@ fun SettingsScreen(onShowUpdate: () -> Unit) {
         scope.launch {
             val msg = withContext(Dispatchers.IO) {
                 try {
-                    val text = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
-                        ?: return@withContext t("Could not read the file")
+                    val bytes = ctx.contentResolver.openInputStream(uri)?.use { s ->
+                        // A server list is a few kB; a huge file is something else and would exhaust memory.
+                        val b = s.readNBytes(5_000_001)
+                        if (b.size > 5_000_000) return@withContext t("This is not a PortWatch file") else b
+                    } ?: return@withContext t("Could not read the file")
+                    val text = bytes.toString(Charsets.UTF_8)
                     val arr = text.trim().let { s -> if (s.startsWith("{")) JSONObject(s).optJSONArray("servers")?.toString() else s }
                     val parsed = ServerJson.decode(arr)
                     if (parsed.broken || (parsed.servers.isEmpty() && parsed.lost == 0)) return@withContext t("No servers found in the file")
-                    val added = withContext(Dispatchers.Main) { Store.merge(ctx, parsed.servers) }
-                    val skipped = parsed.servers.size - added
+                    val usable = parsed.servers.filter { Share.sane(it) }
+                    val added = withContext(Dispatchers.Main) { Store.merge(ctx, usable) }
+                    val skipped = usable.size - added
                     listOfNotNull(
                         t("Imported %d server(s)", added),
                         if (skipped > 0) t("%d already here", skipped) else null,
-                        if (parsed.lost > 0) t("%d unreadable", parsed.lost) else null,
+                        (parsed.lost + parsed.servers.size - usable.size).takeIf { it > 0 }?.let { t("%d unreadable", it) },
                     ).joinToString(t(", "))
                 } catch (_: Exception) {
                     t("This is not a PortWatch file")
@@ -215,7 +220,8 @@ fun SettingsScreen(onShowUpdate: () -> Unit) {
             )
             SwitchRow(
                 t("Quiet hours"),
-                if (settings.quiet) t("Alerts arrive without sound from %s to %s", Format.minutes(settings.quietFrom), Format.minutes(settings.quietTo))
+                if (settings.quiet && settings.quietFrom == settings.quietTo) t("Start and end are the same, so alerts are never silenced")
+                else if (settings.quiet) t("Alerts arrive without sound from %s to %s", Format.minutes(settings.quietFrom), Format.minutes(settings.quietTo))
                 else t("Alerts arrive without sound at night"),
                 settings.quiet, { apply(settings.copy(quiet = it)) },
             )

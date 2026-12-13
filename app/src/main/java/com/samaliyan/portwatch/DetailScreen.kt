@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -86,8 +87,9 @@ fun DetailScreen(serverId: String, onBack: () -> Unit, onEdit: () -> Unit, onDel
             }.getOrDefault(emptyList())
         }.take(20)
     }
-    // Stats change after each round; lastRun is the cheapest signal for that.
-    val uptime by produceState<Map<StatRange, Pair<Int, Int>>?>(null, server, lastRun) {
+    // Stats change after each check of this server (a full round, or "Check now" here).
+    val checkedAt = targets.maxOfOrNull { results[CheckResult.key(server.id, it)]?.time ?: 0L } ?: 0L
+    val uptime by produceState<Map<StatRange, Pair<Int, Int>>?>(null, server, lastRun, checkedAt) {
         value = withContext(Dispatchers.IO) {
             runCatching {
                 val codes = targets.map { it.code }.toSet()
@@ -99,7 +101,7 @@ fun DetailScreen(serverId: String, onBack: () -> Unit, onEdit: () -> Unit, onDel
             }.getOrNull()
         }
     }
-    val series by produceState<List<Bucket>?>(null, server.id, chartTarget?.code, range, lastRun) {
+    val series by produceState<List<Bucket>?>(null, server.id, chartTarget?.code, range, lastRun, checkedAt) {
         val code = chartTarget?.code ?: run { value = emptyList(); return@produceState }
         value = withContext(Dispatchers.IO) {
             runCatching {
@@ -171,7 +173,7 @@ fun DetailScreen(serverId: String, onBack: () -> Unit, onEdit: () -> Unit, onDel
                 if (muted) {
                     NoticeCard(
                         if (server.mutedUntil == Server.MUTED_FOREVER) t("Alerts for this server are muted until you turn them back on. Checks still run.")
-                        else t("Alerts for this server are muted until %s. Checks still run.", Format.clock(server.mutedUntil)),
+                        else t("Alerts for this server are muted until %s. Checks still run.", Format.at(server.mutedUntil, now)),
                         MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.colorScheme.onSurface,
                         action = t("Unmute"), onAction = { setMute(0) },
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
@@ -346,7 +348,9 @@ private fun ResponseChart(series: List<Bucket>?, range: StatRange, now: Long) {
             Modifier.fillMaxWidth().height(180.dp).semantics { contentDescription = t("Response time chart. %s", summary) }
         ) {
             val start = now - range.ms
-            val axisW = 44.dp.toPx()
+            val yLabels = listOf(0L, maxMs / 2, maxMs).distinct().map { it to measurer.measure(t("%d ms", it), labelStyle) }
+            // As wide as the widest label ("1000 ms", or longer in Persian).
+            val axisW = (yLabels.maxOf { it.second.size.width } + 8.dp.toPx()).coerceAtLeast(32.dp.toPx())
             val stripH = 8.dp.toPx()
             val labelH = 16.dp.toPx()
             val plotTop = 6.dp.toPx()
@@ -356,10 +360,9 @@ private fun ResponseChart(series: List<Bucket>?, range: StatRange, now: Long) {
             fun y(ms: Long) = plotBottom - (if (maxMs > 0) ms.toFloat() / maxMs else 0f) * (plotBottom - plotTop)
 
             // Gridlines and y labels: 0, half, max.
-            listOf(0L, maxMs / 2, maxMs).distinct().forEach { v ->
+            yLabels.forEach { (v, txt) ->
                 val yy = y(v)
                 drawLine(grid, Offset(axisW, yy), Offset(size.width, yy), strokeWidth = 1.dp.toPx())
-                val txt = measurer.measure(t("%d ms", v), labelStyle)
                 drawText(txt, topLeft = Offset(axisW - txt.size.width - 6.dp.toPx(), yy - txt.size.height / 2f))
             }
 
@@ -373,13 +376,16 @@ private fun ResponseChart(series: List<Bucket>?, range: StatRange, now: Long) {
                 if (open) path.lineTo(px, y(ms)) else path.moveTo(px, y(ms))
                 open = true
             }
-            drawPath(path, line, style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
-            // Lone points (a bucket between gaps) would be invisible as a line.
-            data.forEachIndexed { i, b ->
-                val ms = b.avgMs ?: return@forEachIndexed
-                val prev = data.getOrNull(i - 1)?.takeIf { it.start == b.start - range.bucket }?.avgMs
-                val next = data.getOrNull(i + 1)?.takeIf { it.start == b.start + range.bucket }?.avgMs
-                if (prev == null && next == null) drawCircle(line, 2.5.dp.toPx(), Offset(x(b.start + range.bucket / 2), y(ms)))
+            // The first bucket may begin before the range: keep it out of the axis labels.
+            clipRect(left = axisW) {
+                drawPath(path, line, style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                // Lone points (a bucket between gaps) would be invisible as a line.
+                data.forEachIndexed { i, b ->
+                    val ms = b.avgMs ?: return@forEachIndexed
+                    val prev = data.getOrNull(i - 1)?.takeIf { it.start == b.start - range.bucket }?.avgMs
+                    val next = data.getOrNull(i + 1)?.takeIf { it.start == b.start + range.bucket }?.avgMs
+                    if (prev == null && next == null) drawCircle(line, 2.5.dp.toPx(), Offset(x(b.start + range.bucket / 2), y(ms)))
+                }
             }
 
             // Availability strip.

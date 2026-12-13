@@ -55,6 +55,8 @@ fun ServersScreen(
     var group by rememberSaveable { mutableStateOf<String?>(null) }
     val groups = remember(servers) { servers.map { it.group }.filter { it.isNotBlank() }.distinct().sortedWith(String.CASE_INSENSITIVE_ORDER) }
     if (group != null && group !in groups) group = null
+    // The field hides below SEARCH_FROM servers: its text must not keep filtering unseen.
+    if (servers.size < SEARCH_FROM && query.isNotEmpty()) query = ""
     val shown = remember(servers, results, query, group) {
         sortForDisplay(servers, results).filter { s ->
             (group == null || s.group == group) && (query.isBlank() || ServerFilter.matches(s, query))
@@ -359,7 +361,7 @@ object ServerFilter {
     /** Every word must appear in the name, host or group (case and order ignored). */
     fun matches(s: Server, query: String): Boolean {
         val hay = (s.name + " " + s.host + " " + s.group).lowercase()
-        return query.trim().lowercase().split(Regex("\\s+")).all { it in hay }
+        return Input.digits(query).trim().lowercase().split(Regex("\\s+")).all { it in hay }
     }
 }
 
