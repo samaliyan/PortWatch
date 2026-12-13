@@ -26,7 +26,15 @@ class HistoryDb private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "histo
         db.execSQL("CREATE INDEX idx_events_ts ON events(ts)")
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        // Version 1 is the only schema so far. A future version must migrate here, step by step.
+    }
+
+    override fun onDowngrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        // Installing an older app over a newer schema: start over instead of crashing.
+        db.execSQL("DROP TABLE IF EXISTS events")
+        onCreate(db)
+    }
 
     @Synchronized
     fun add(r: CheckResult) {
@@ -42,13 +50,14 @@ class HistoryDb private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "histo
         db.execSQL("DELETE FROM events WHERE _id <= (SELECT MAX(_id) FROM events) - 5000")
     }
 
-    /** Newest first. */
+    /** Newest first. Call from a background thread. */
     @Synchronized
-    fun list(limit: Int = 2000): List<Event> {
+    fun list(limit: Int = 2000, serverId: String? = null): List<Event> {
         val out = ArrayList<Event>()
+        val where = if (serverId != null) "WHERE server_id = ?" else ""
         readableDatabase.rawQuery(
-            "SELECT ts, server_id, server_name, target, ok, detail FROM events ORDER BY ts DESC, _id DESC LIMIT $limit",
-            null
+            "SELECT ts, server_id, server_name, target, ok, detail FROM events $where ORDER BY ts DESC, _id DESC LIMIT $limit",
+            if (serverId != null) arrayOf(serverId) else null
         ).use { c ->
             while (c.moveToNext()) {
                 out += Event(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getInt(4) == 1, c.getString(5))

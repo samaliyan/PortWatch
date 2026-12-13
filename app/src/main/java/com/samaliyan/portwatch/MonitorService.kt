@@ -16,32 +16,49 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
-/** Keeps checking all servers at the chosen interval until stopped. */
+/**
+ * Keeps checking all servers at the chosen interval until stopped.
+ *
+ * A partial wake lock is held while monitoring is on. That is deliberate: without it the CPU sleeps
+ * with the screen off and checks run minutes late or not at all, and Android limits alarms to about
+ * one per 9 minutes in Doze. The user chooses the interval; the cost is shown in Settings.
+ */
 class MonitorService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var loop: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
+    /** Wakes the loop early: "Check now", or the interval changed. */
+    private val kick = Channel<Unit>(Channel.CONFLATED)
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            Store.setMonitoring(this, false)
-            Live.monitoring.value = false
+        // Every start must call startForeground, even a stop request, or Android kills the app.
+        if (!goForeground()) {
             stopSelf()
             return START_NOT_STICKY
         }
-
-        Notifier.ensureChannels(this)
-        val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
-        ServiceCompat.startForeground(this, Notifier.MONITOR_ID, Notifier.monitorNotification(this), type)
-
-        Store.setMonitoring(this, true)
-        Live.monitoring.value = true
+        when (intent?.action) {
+            ACTION_STOP -> {
+                Store.setMonitoring(this, false)
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_KICK -> kick.trySend(Unit)
+        }
+        if (!Store.monitoring(this)) {
+            // Restarted by the system after the user turned monitoring off.
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
         if (wakeLock == null) {
             val pm = getSystemService(PowerManager::class.java)
@@ -60,11 +77,23 @@ class MonitorService : Service() {
                         throw e
                     } catch (_: Exception) {
                     }
-                    delay(Store.intervalSec(this@MonitorService) * 1000L)
+                    // Wait for the interval, or less if "Check now" is tapped or the interval changes.
+                    withTimeoutOrNull(Store.settings().intervalSec * 1000L) { kick.receive() }
                 }
             }
         }
         return START_STICKY
+    }
+
+    private fun goForeground(): Boolean = try {
+        Notifier.ensureChannels(this)
+        val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+        ServiceCompat.startForeground(this, Notifier.MONITOR_ID, Notifier.monitorNotification(this), type)
+        true
+    } catch (_: Exception) {
+        // Android 12+ refuses foreground starts from the background in some cases.
+        // Monitoring stays "on"; it resumes the next time the app is opened.
+        false
     }
 
     override fun onDestroy() {
@@ -72,33 +101,49 @@ class MonitorService : Service() {
         scope.cancel()
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
-        Live.monitoring.value = false
         super.onDestroy()
     }
 
     companion object {
         const val ACTION_STOP = "com.samaliyan.portwatch.STOP"
+        const val ACTION_KICK = "com.samaliyan.portwatch.KICK"
 
         fun start(ctx: Context) {
-            ContextCompat.startForegroundService(ctx, Intent(ctx, MonitorService::class.java))
+            Store.setMonitoring(ctx, true)
+            try {
+                ContextCompat.startForegroundService(ctx, Intent(ctx, MonitorService::class.java))
+            } catch (_: Exception) {
+            }
         }
 
+        /** Runs a round now and re-reads the interval. Does nothing if monitoring is off. */
+        fun kick(ctx: Context) {
+            if (!Live.monitoring.value) return
+            try {
+                ContextCompat.startForegroundService(ctx, Intent(ctx, MonitorService::class.java).setAction(ACTION_KICK))
+            } catch (_: Exception) {
+            }
+        }
+
+        /**
+         * Stops through the service itself, so a stop right after a start cannot crash
+         * ("startForegroundService() did not then call startForeground()").
+         */
         fun stop(ctx: Context) {
             Store.setMonitoring(ctx, false)
-            Live.monitoring.value = false
-            ctx.stopService(Intent(ctx, MonitorService::class.java))
+            try {
+                ContextCompat.startForegroundService(ctx, Intent(ctx, MonitorService::class.java).setAction(ACTION_STOP))
+            } catch (_: Exception) {
+                ctx.stopService(Intent(ctx, MonitorService::class.java))
+            }
         }
     }
 }
 
-/** Restarts monitoring after the phone reboots, if it was on. */
+/** Restarts monitoring after a reboot or an app update, if it was on. */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED && Store.monitoring(context)) {
-            try {
-                MonitorService.start(context)
-            } catch (_: Exception) {
-            }
-        }
+        val ok = intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED
+        if (ok && Store.monitoring(context)) MonitorService.start(context)
     }
 }

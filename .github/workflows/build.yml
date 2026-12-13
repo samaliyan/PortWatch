@@ -19,29 +19,59 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
+
+      - name: Read version
+        id: ver
+        run: |
+          echo "name=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)" >> "$GITHUB_OUTPUT"
+          echo "code=$(grep -oP 'versionCode = \K[0-9]+' app/build.gradle.kts)" >> "$GITHUB_OUTPUT"
+
+      - name: Tag must match versionName
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          if [ "${GITHUB_REF_NAME}" != "v${{ steps.ver.outputs.name }}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match versionName ${{ steps.ver.outputs.name }}"
+            exit 1
+          fi
+
+      - name: Unit tests
+        run: ./gradlew --no-daemon testDebugUnitTest
+
       - name: Build
         env:
           SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
           SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+          SIGNING_ALIAS: ${{ secrets.SIGNING_ALIAS }}
         run: |
           if [ -z "$SIGNING_KEYSTORE_BASE64" ]; then
             echo "::error::Secret SIGNING_KEYSTORE_BASE64 is missing. Without it, updates cannot install over the old app. See README."
             exit 1
           fi
-          gradle --no-daemon assembleRelease
-      - name: Rename APK
-        run: cp app/build/outputs/apk/release/app-release.apk PortWatch.apk
+          ./gradlew --no-daemon assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk PortWatch.apk
+
       - uses: actions/upload-artifact@v4
         with:
           name: PortWatch
           path: PortWatch.apk
-      - name: Read version
-        id: ver
-        run: echo "name=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)" >> "$GITHUB_OUTPUT"
-      - name: Publish release
+
+      # A release is published once per version. Pushing again without bumping versionName
+      # must not silently replace the APK that users already have under the same version.
+      - name: Check release
+        id: rel
         if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "v${{ steps.ver.outputs.name }}" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::warning::Release v${{ steps.ver.outputs.name }} already exists. Bump versionName and versionCode to publish a new one."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish release
+        if: steps.rel.outputs.publish == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.ver.outputs.name }}

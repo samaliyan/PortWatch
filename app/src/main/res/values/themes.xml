@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Only the window before Compose draws. System bars are set by enableEdgeToEdge(). -->
     <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:statusBarColor">#FFF8FAFC</item>
-        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowBackground">@color/window</item>
     </style>
+    <color name="window">#FFF8F9FF</color>
 </resources>

@@ -2,24 +2,56 @@ package com.samaliyan.portwatch
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
-data class UpdateInfo(val version: String, val apkUrl: String, val notes: String)
+data class UpdateInfo(val version: String, val apkUrl: String, val notes: String, val sha256: String?)
 
-/** Checks GitHub Releases for a newer version, downloads it and opens the installer. */
+/** Download progress, kept outside the UI so rotation or leaving the screen does not cancel it. */
+sealed class DownloadState {
+    data object Idle : DownloadState()
+    data class Running(val progress: Float) : DownloadState() // -1 = size unknown
+    data class Done(val file: File) : DownloadState()
+    data class Failed(val message: String) : DownloadState()
+}
+
+/** Checks GitHub Releases for a newer version, downloads it, checks it and opens the installer. */
 object Updater {
     private const val LATEST = "https://api.github.com/repos/samaliyan/PortWatch/releases/latest"
+    private const val AUTO_CHECK_EVERY = 12 * 3600 * 1000L
 
     val currentVersion: String get() = BuildConfig.VERSION_NAME
+    val download = MutableStateFlow<DownloadState>(DownloadState.Idle)
+
+    class RateLimited : IOException("GitHub limit reached")
+
+    /** Automatic check when the app opens: at most every 12 hours, never for a skipped version. */
+    fun autoCheck(ctx: Context) {
+        val app = ctx.applicationContext
+        if (System.currentTimeMillis() - Store.lastUpdateCheck(app) < AUTO_CHECK_EVERY) return
+        AppScope.launch {
+            try {
+                val u = findUpdate()
+                Store.setLastUpdateCheck(app, System.currentTimeMillis())
+                if (u != null && u.version != Store.skippedVersion(app)) Live.update.value = u
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     /** Newest release if it is newer than this app, otherwise null. Throws on network errors. */
     suspend fun findUpdate(): UpdateInfo? = withContext(Dispatchers.IO) {
@@ -30,92 +62,178 @@ object Updater {
             setRequestProperty("User-Agent", "PortWatch")
         }
         try {
-            if (conn.responseCode != 200) throw IOException("GitHub returned ${conn.responseCode}")
-            val json = JSONObject(conn.inputStream.bufferedReader().readText())
-            val version = json.getString("tag_name").removePrefix("v")
+            val code = conn.responseCode
+            if (code == 403 || code == 429) throw RateLimited()
+            if (code != 200) throw IOException("GitHub returned $code")
+            val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+            val version = json.getString("tag_name").trim().removePrefix("v").removePrefix("V")
             val assets = json.optJSONArray("assets")
             var url: String? = null
+            var sha: String? = null
             if (assets != null) {
                 for (i in 0 until assets.length()) {
                     val a = assets.getJSONObject(i)
-                    if (a.getString("name").endsWith(".apk")) {
+                    if (a.optString("name").endsWith(".apk", ignoreCase = true)) {
                         url = a.getString("browser_download_url")
+                        // GitHub gives "sha256:<hex>" for each asset.
+                        sha = a.optString("digest").takeIf { it.startsWith("sha256:") }?.removePrefix("sha256:")
                         break
                     }
                 }
             }
-            if (url != null && isNewer(version, currentVersion)) {
-                UpdateInfo(version, url, json.optString("body", "").trim())
+            if (url != null && url.startsWith("https://") && isNewer(version, currentVersion)) {
+                UpdateInfo(version, url, json.optString("body", "").trim(), sha)
             } else null
         } finally {
             conn.disconnect()
         }
     }
 
+    /** "1.10.0" > "1.9.2". A pre-release ("1.3.0-rc1") is older than the release ("1.3.0"). */
     fun isNewer(remote: String, local: String): Boolean {
-        val r = remote.split('.', '-').map { it.toIntOrNull() ?: 0 }
-        val l = local.split('.', '-').map { it.toIntOrNull() ?: 0 }
+        fun parse(v: String): Pair<List<Int>, Boolean> {
+            val clean = v.trim().removePrefix("v").removePrefix("V")
+            val main = clean.substringBefore('-')
+            return main.split('.').map { it.toIntOrNull() ?: 0 } to clean.contains('-')
+        }
+        val (r, rPre) = parse(remote)
+        val (l, lPre) = parse(local)
         for (i in 0 until maxOf(r.size, l.size)) {
             val a = r.getOrElse(i) { 0 }
             val b = l.getOrElse(i) { 0 }
             if (a != b) return a > b
         }
-        return false
+        return !rPre && lPre
     }
 
-    /** Downloads the APK, reporting progress from 0 to 1 (or -1 when the size is unknown). */
-    suspend fun download(ctx: Context, info: UpdateInfo, onProgress: (Float) -> Unit): File =
+    fun startDownload(ctx: Context, info: UpdateInfo) {
+        if (download.value is DownloadState.Running) return
+        val app = ctx.applicationContext
+        download.value = DownloadState.Running(-1f)
+        AppScope.launch {
+            download.value = try {
+                DownloadState.Done(fetch(app, info) { download.value = DownloadState.Running(it) })
+            } catch (e: Exception) {
+                DownloadState.Failed(e.message ?: "Download failed")
+            }
+        }
+    }
+
+    /** Downloads over HTTPS only, checks size, SHA-256 and that the APK really is a newer PortWatch. */
+    private suspend fun fetch(ctx: Context, info: UpdateInfo, onProgress: (Float) -> Unit): File =
         withContext(Dispatchers.IO) {
             val dir = File(ctx.cacheDir, "updates").apply { mkdirs() }
             val file = File(dir, "PortWatch-${info.version}.apk")
-            val tmp = File(dir, "download.tmp")
-            var url = URL(info.apkUrl)
-            var conn: HttpURLConnection
-            // GitHub redirects to its file server; follow manually to be safe.
-            var hops = 0
-            while (true) {
-                conn = (url.openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 15_000
-                    readTimeout = 30_000
-                    instanceFollowRedirects = false
-                    setRequestProperty("User-Agent", "PortWatch")
-                }
-                val code = conn.responseCode
-                if (code in 300..399 && hops < 5) {
-                    val next = conn.getHeaderField("Location") ?: throw IOException("Bad redirect")
-                    conn.disconnect()
-                    url = URL(url, next)
-                    hops++
-                    continue
-                }
-                if (code != 200) throw IOException("Download failed ($code)")
-                break
-            }
+            val tmp = File.createTempFile("download", ".tmp", dir)
             try {
-                val total = conn.contentLengthLong
-                var done = 0L
-                conn.inputStream.use { input ->
-                    tmp.outputStream().use { out ->
-                        val buf = ByteArray(64 * 1024)
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            out.write(buf, 0, n)
-                            done += n
-                            withContext(Dispatchers.Main) {
-                                onProgress(if (total > 0) done.toFloat() / total else -1f)
+                var url = URL(info.apkUrl)
+                var hops = 0
+                var conn: HttpURLConnection
+                while (true) {
+                    if (url.protocol != "https") throw IOException("Insecure download link")
+                    conn = (url.openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 15_000
+                        readTimeout = 30_000
+                        instanceFollowRedirects = false
+                        setRequestProperty("User-Agent", "PortWatch")
+                    }
+                    val code = try {
+                        conn.responseCode
+                    } catch (e: Exception) {
+                        conn.disconnect()
+                        throw e
+                    }
+                    if (code in 300..399) {
+                        val next = conn.getHeaderField("Location")
+                        conn.disconnect()
+                        if (next == null || ++hops > 5) throw IOException("Bad redirect")
+                        url = URL(url, next)
+                        continue
+                    }
+                    if (code != 200) {
+                        conn.disconnect()
+                        throw IOException("Download failed ($code)")
+                    }
+                    break
+                }
+                val md = MessageDigest.getInstance("SHA-256")
+                try {
+                    val total = conn.contentLengthLong
+                    var done = 0L
+                    var lastReport = 0L
+                    conn.inputStream.use { input ->
+                        tmp.outputStream().use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                out.write(buf, 0, n)
+                                md.update(buf, 0, n)
+                                done += n
+                                val now = System.nanoTime()
+                                if (now - lastReport > 100_000_000L) {
+                                    lastReport = now
+                                    onProgress(if (total > 0) done.toFloat() / total else -1f)
+                                }
                             }
                         }
                     }
+                    if (total > 0 && done != total) throw IOException("Download incomplete")
+                } finally {
+                    conn.disconnect()
                 }
-                if (total > 0 && done != total) throw IOException("Download incomplete")
+                val hex = md.digest().joinToString("") { "%02x".format(it) }
+                if (info.sha256 != null && !hex.equals(info.sha256, ignoreCase = true)) {
+                    throw IOException("Download damaged (checksum mismatch)")
+                }
+                verifyApk(ctx, tmp)
+                file.delete()
+                if (!tmp.renameTo(file)) throw IOException("Could not save update")
+                // Remove older downloads.
+                dir.listFiles()?.filter { it != file }?.forEach { it.delete() }
+                file
             } finally {
-                conn.disconnect()
+                tmp.delete()
             }
-            file.delete()
-            if (!tmp.renameTo(file)) throw IOException("Could not save update")
-            file
         }
+
+    /** Refuses an APK that is not PortWatch, not newer, or signed by someone else. */
+    private fun verifyApk(ctx: Context, apk: File) {
+        val pm = ctx.packageManager
+        @Suppress("DEPRECATION")
+        val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+        val archive = pm.getPackageArchiveInfo(apk.path, flags) ?: throw IOException("Not a valid app file")
+        if (archive.packageName != ctx.packageName) throw IOException("Wrong app in download")
+        val installed = pm.getPackageInfo(ctx.packageName, flags)
+        if (versionCode(archive) <= versionCode(installed)) throw IOException("Download is not newer than this app")
+        val a = signers(archive)
+        val b = signers(installed)
+        // If Android cannot read the signature here, the installer still enforces it.
+        if (a.isNotEmpty() && b.isNotEmpty() && a.intersect(b).isEmpty()) {
+            throw IOException("Update is signed with a different key")
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun versionCode(p: PackageInfo): Long =
+        if (Build.VERSION.SDK_INT >= 28) p.longVersionCode else p.versionCode.toLong()
+
+    @Suppress("DEPRECATION")
+    private fun signers(p: PackageInfo): Set<String> {
+        val sigs = if (Build.VERSION.SDK_INT >= 28) {
+            val si = p.signingInfo ?: return emptySet()
+            if (si.hasMultipleSigners()) si.apkContentsSigners else si.signingCertificateHistory
+        } else p.signatures
+        return sigs.orEmpty().map { s ->
+            MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
+        }.toSet()
+    }
+
+    /** Deletes leftover downloads (the update was installed, or abandoned). */
+    fun cleanup(ctx: Context) {
+        if (download.value is DownloadState.Running) return
+        File(ctx.cacheDir, "updates").listFiles()?.forEach { it.delete() }
+    }
 
     /** True if Android lets PortWatch open the installer; otherwise the user must allow it first. */
     fun canInstall(ctx: Context) = ctx.packageManager.canRequestPackageInstalls()
