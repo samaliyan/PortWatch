@@ -262,7 +262,7 @@ class SummaryTest {
 
 class AuditFixesTest {
     @Test fun qrSampleSizes() {
-        assertEquals(listOf(1), Qr.samples(800, 600))
+        assertEquals(listOf(1, 2), Qr.samples(800, 600))
         assertEquals(listOf(2, 1, 4), Qr.samples(4000, 3000))
         // A 100 MP photo never decodes at full size.
         assertEquals(listOf(4, 8), Qr.samples(12000, 9000))
