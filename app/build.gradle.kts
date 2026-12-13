@@ -9,7 +9,10 @@ plugins {
 
 android {
     namespace = "com.samaliyan.portwatch"
-    compileSdk = 37
+    // Current Compose needs API 37.1 or later to compile against (this does not change targetSdk).
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "com.samaliyan.portwatch"

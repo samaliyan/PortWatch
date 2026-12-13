@@ -43,6 +43,8 @@ Push to `main`. The workflow in `.github/workflows/build.yml` runs the unit test
   the main screens (Paparazzi) without publishing.
 
 Local build: Android Studio → Open this folder → Run, or `./gradlew assembleDebug`.
+The build needs JDK 21 (Gradle 9, Android Gradle Plugin 9). The app targets Android 16 (API 36)
+and runs on Android 8.0 and newer.
 Unit tests: `./gradlew testDebugUnitTest`.
 
 ## Signing key (required)
