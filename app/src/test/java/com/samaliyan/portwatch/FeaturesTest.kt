@@ -37,6 +37,17 @@ class TranslationTest {
         assertTrue("missing Persian text:\n" + missing.joinToString("\n"), missing.isEmpty())
     }
 
+    /** A middle dot beside Persian digits reads as zero ("۳۹ ·" looks like "۳۹۰"). */
+    @Test fun noMiddleDotInPersian() {
+        for ((k, v) in Fa.strings) assertTrue("'$k' uses a middle dot", '·' !in v)
+        Lang.setting = Language.Persian
+        try {
+            assertEquals("\u2068a\u2069، \u2068b\u2069", Tr.join("a", null, "b"))
+        } finally {
+            Lang.setting = Language.System
+        }
+    }
+
     @Test fun placeholdersMatch() {
         val ph = Regex("%[sd%]")
         for ((k, v) in Fa.strings) {
@@ -63,7 +74,7 @@ class TranslationTest {
         assertEquals("HTTPS /x", Tr.label("HTTPS /x"))
         assertEquals("مهلت تمام شد", Tr.detail("Timeout"))
         assertEquals("کند: ۲۵۰۰ میلی‌ثانیه", Tr.detail("Slow: 2500 ms"))
-        assertEquals("پاسخ داد · ۲۵% گم‌شده", Tr.detail("Reply · 25% loss"))
+        assertEquals("پاسخ داد، ۲۵% گم‌شده", Tr.detail("Reply · 25% loss"))
         assertEquals("200 OK", Tr.detail("200 OK"))
         assertEquals("۹۹٫۵٪", Format.percent(199, 200))
         Lang.setting = Language.English

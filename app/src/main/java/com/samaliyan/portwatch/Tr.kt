@@ -57,8 +57,12 @@ object Tr {
         it == Character.DIRECTIONALITY_RIGHT_TO_LEFT || it == Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC
     }
 
-    /** "a · b · c", each piece isolated in Persian. Empty pieces are left out. */
-    fun join(vararg parts: String?): String = parts.filter { !it.isNullOrEmpty() }.joinToString(" · ") { iso(it!!) }
+    /**
+     * "a · b · c", each piece isolated in Persian. Empty pieces are left out. Persian uses "،" instead:
+     * a middle dot beside Persian digits reads as the digit zero ("۳۹ ·" looks like "۳۹۰").
+     */
+    fun join(vararg parts: String?): String =
+        parts.filter { !it.isNullOrEmpty() }.joinToString(if (Lang.isFa) "، " else " · ") { iso(it!!) }
 
     fun format(template: String, fa: Boolean, vararg args: Any?): String {
         if (args.isEmpty()) return template.replace("%%", "%")
