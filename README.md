@@ -3,6 +3,12 @@
 Simple Android app to watch your servers.
 
 - Ping and TCP port checks (like `telnet host port`)
+- Protocol checks: HTTP, HTTPS, TLS, DNS, UDP, SSH, FTP, SMTP, POP3, IMAP
+  - HTTP/HTTPS: up for status 100–399 (optional path, redirects not followed)
+  - HTTPS/TLS: certificate must be valid for the host; goes down 7 days before it expires
+  - DNS: sends a query (default `example.com`); any answer, even "no such name", is up
+  - UDP: down only when the server says the port is closed (silence counts as up)
+  - SSH/FTP/SMTP/POP3/IMAP: checks the server's greeting
 - Background monitoring at any interval (10s and up)
 - Notification when a check goes down, and when it comes back
 - History of every up/down change, with outage duration

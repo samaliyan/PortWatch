@@ -14,8 +14,8 @@ android {
         applicationId = "com.samaliyan.portwatch"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.1.0"
+        versionCode = 4
+        versionName = "1.2.0"
     }
 
     // Every release must be signed with the same key, or updates will not install over

@@ -20,6 +20,8 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -371,13 +373,18 @@ private fun ServerDialog(initial: Server?, onDismiss: () -> Unit, onSave: (Serve
     var host by remember { mutableStateOf(initial?.host ?: "") }
     var ports by remember { mutableStateOf(initial?.ports?.joinToString(", ") ?: "") }
     var ping by remember { mutableStateOf(initial?.ping ?: true) }
+    var checks by remember { mutableStateOf(initial?.checks ?: emptyList()) }
+    var adding by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) "Add server" else "Edit server") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true)
                 OutlinedTextField(
                     host, { host = it.trim() }, label = { Text("IP or hostname") }, singleLine = true,
@@ -391,6 +398,32 @@ private fun ServerDialog(initial: Server?, onDismiss: () -> Unit, onSave: (Serve
                     Checkbox(checked = ping, onCheckedChange = { ping = it })
                     Text("Ping")
                 }
+                if (checks.isNotEmpty()) {
+                    Text("Protocol checks", style = MaterialTheme.typography.labelLarge)
+                    checks.forEach { c ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(c.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            IconButton(onClick = { checks = checks - c }) {
+                                Icon(Icons.Default.Close, "Remove", Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+                if (adding) {
+                    AddCheck(
+                        onAdd = { c ->
+                            if (checks.none { it.code == c.code }) checks = checks + c
+                            adding = false
+                        },
+                        onCancel = { adding = false },
+                    )
+                } else {
+                    OutlinedButton(onClick = { adding = true }) {
+                        Icon(Icons.Default.Add, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Add check (HTTP, DNS, SSH…)")
+                    }
+                }
                 error?.let { Text(it, color = Red, style = MaterialTheme.typography.bodySmall) }
             }
         },
@@ -401,21 +434,102 @@ private fun ServerDialog(initial: Server?, onDismiss: () -> Unit, onSave: (Serve
                 error = when {
                     host.isBlank() -> "Enter an IP or hostname."
                     parsed.any { it == null || it !in 1..65535 } -> "Ports must be numbers from 1 to 65535."
-                    parsed.isEmpty() && !ping -> "Add at least one port or enable Ping."
+                    parsed.isEmpty() && !ping && checks.isEmpty() -> "Add a port or a check, or enable Ping."
                     else -> null
                 }
                 if (error == null) {
                     val list = parsed.filterNotNull().distinct()
                     val n = name.trim().ifEmpty { host }
                     onSave(
-                        initial?.copy(name = n, host = host, ports = list, ping = ping)
-                            ?: Server(name = n, host = host, ports = list, ping = ping)
+                        initial?.copy(name = n, host = host, ports = list, ping = ping, checks = checks)
+                            ?: Server(name = n, host = host, ports = list, ping = ping, checks = checks)
                     )
                 }
             }) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
+}
+
+/** Small inline form: pick a protocol, then port and (for HTTP/DNS) path or name. */
+@Composable
+private fun AddCheck(onAdd: (Probe) -> Unit, onCancel: () -> Unit) {
+    var proto by remember { mutableStateOf(Proto.HTTPS) }
+    var menu by remember { mutableStateOf(false) }
+    var port by remember { mutableStateOf(Proto.HTTPS.defaultPort?.toString() ?: "") }
+    var arg by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box {
+                OutlinedButton(onClick = { menu = true }) {
+                    Text(proto.title)
+                    Icon(Icons.Default.ArrowDropDown, null)
+                }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    Proto.extras.forEach { p ->
+                        DropdownMenuItem(
+                            text = { Text(p.title) },
+                            onClick = {
+                                proto = p
+                                port = p.defaultPort?.toString() ?: ""
+                                arg = ""
+                                error = null
+                                menu = false
+                            }
+                        )
+                    }
+                }
+            }
+            Text(protoHint(proto), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedTextField(
+                port, { port = it.trim() }, label = { Text("Port") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+            )
+            if (proto.hasPath) {
+                OutlinedTextField(
+                    arg, { arg = it.trim() }, label = { Text("Path (default /)") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
+                )
+            }
+            if (proto.hasName) {
+                OutlinedTextField(
+                    arg, { arg = it.trim() }, label = { Text("Name to look up (default ${Checker.DEFAULT_DNS_NAME})") },
+                    singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
+                )
+            }
+            error?.let { Text(it, color = Red, style = MaterialTheme.typography.bodySmall) }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = onCancel) { Text("Cancel") }
+                TextButton(onClick = {
+                    val p = port.toIntOrNull()
+                    val a = when {
+                        proto.hasPath -> arg.takeIf { it.isNotEmpty() && it != "/" }
+                            ?.let { if (it.startsWith("/")) it else "/$it" } ?: ""
+                        proto.hasName -> arg.trimEnd('.')
+                        else -> ""
+                    }
+                    error = when {
+                        p == null || p !in 1..65535 -> "Port must be a number from 1 to 65535."
+                        a.any { it.isWhitespace() } -> "No spaces allowed."
+                        else -> null
+                    }
+                    if (error == null) onAdd(Probe(proto, p, a))
+                }) { Text("Add") }
+            }
+        }
+    }
+}
+
+private fun protoHint(p: Proto): String = when (p) {
+    Proto.UDP -> "Down only when the server says the port is closed. Many UDP services never reply, so silence counts as up."
+    Proto.HTTP -> "Up for status 100–399. Redirects are not followed."
+    Proto.HTTPS -> "Up for status 100–399 with a valid certificate. Down 7 days before the certificate expires."
+    Proto.TLS -> "TLS handshake on any port (e.g. 993, 465, 8443). Checks the certificate too."
+    Proto.DNS -> "Sends a DNS query over UDP. Any answer, even \"no such name\", counts as up."
+    Proto.SSH, Proto.FTP, Proto.SMTP, Proto.POP3, Proto.IMAP -> "Connects and checks the server's ${p.title} greeting."
+    else -> ""
 }
 
 // ───────────────────────── History ─────────────────────────

@@ -6,22 +6,88 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
-/** One thing to check on a server: either ICMP ping or a TCP port. */
-data class Probe(val port: Int?) {
-    val isPing get() = port == null
-    val label get() = if (port == null) "Ping" else "Port $port"
-    val code get() = if (port == null) "ping" else "tcp:$port"
+/** Kind of check. [defaultPort] is filled in for the user when they pick the protocol. */
+enum class Proto(val id: String, val title: String, val defaultPort: Int?) {
+    PING("ping", "Ping", null),
+    TCP("tcp", "TCP", null),
+    UDP("udp", "UDP", null),
+    HTTP("http", "HTTP", 80),
+    HTTPS("https", "HTTPS", 443),
+    TLS("tls", "TLS", 443),
+    DNS("dns", "DNS", 53),
+    SSH("ssh", "SSH", 22),
+    FTP("ftp", "FTP", 21),
+    SMTP("smtp", "SMTP", 25),
+    POP3("pop3", "POP3", 110),
+    IMAP("imap", "IMAP", 143);
+
+    /** Protocols the user can add from "Add check" (ping and plain TCP have their own fields). */
+    val extra get() = this != PING && this != TCP
+    val hasPath get() = this == HTTP || this == HTTPS
+    val hasName get() = this == DNS
+
+    companion object {
+        fun of(id: String) = entries.firstOrNull { it.id == id }
+        val extras get() = entries.filter { it.extra }
+    }
+}
+
+/**
+ * One thing to check on a server.
+ * [arg] is the URL path for HTTP/HTTPS and the name to look up for DNS; empty otherwise.
+ */
+data class Probe(val proto: Proto, val port: Int? = null, val arg: String = "") {
+    val isPing get() = proto == Proto.PING
+
+    val label: String
+        get() = when (proto) {
+            Proto.PING -> "Ping"
+            Proto.TCP -> "Port $port"
+            else -> buildString {
+                append(proto.title)
+                if (port != proto.defaultPort) append(" ").append(port)
+                if (arg.isNotEmpty() && !(proto.hasPath && arg == "/")) append(" ").append(arg)
+            }
+        }
+
+    /** Stable id, used as the key for saved up/down state. Ping and TCP keep their old form. */
+    val code: String
+        get() = when (proto) {
+            Proto.PING -> "ping"
+            Proto.TCP -> "tcp:$port"
+            else -> if (arg.isEmpty()) "${proto.id}:$port" else "${proto.id}:$port:$arg"
+        }
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("proto", proto.id)
+        port?.let { put("port", it) }
+        if (arg.isNotEmpty()) put("arg", arg)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): Probe? {
+            val proto = Proto.of(o.optString("proto")) ?: return null
+            val port = if (o.has("port")) o.getInt("port") else proto.defaultPort
+            if (proto != Proto.PING && (port == null || port !in 1..65535)) return null
+            return Probe(proto, port, o.optString("arg", ""))
+        }
+    }
 }
 
 data class Server(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
     val host: String,
+    /** Plain TCP ports. */
     val ports: List<Int>,
     val ping: Boolean,
+    /** Protocol checks: HTTP, HTTPS, DNS, UDP, SSH and the rest. */
+    val checks: List<Probe> = emptyList(),
 ) {
     fun targets(): List<Probe> =
-        (if (ping) listOf(Probe(null)) else emptyList()) + ports.map { Probe(it) }
+        (if (ping) listOf(Probe(Proto.PING)) else emptyList()) +
+            ports.map { Probe(Proto.TCP, it) } +
+            checks
 }
 
 data class CheckResult(
@@ -73,12 +139,14 @@ object Store {
             (0 until arr.length()).map { i ->
                 val o = arr.getJSONObject(i)
                 val p = o.optJSONArray("ports") ?: JSONArray()
+                val c = o.optJSONArray("checks") ?: JSONArray()
                 Server(
                     id = o.getString("id"),
                     name = o.getString("name"),
                     host = o.getString("host"),
                     ports = (0 until p.length()).map { p.getInt(it) },
                     ping = o.optBoolean("ping", true),
+                    checks = (0 until c.length()).mapNotNull { Probe.fromJson(c.getJSONObject(it)) },
                 )
             }
         } catch (e: Exception) {
@@ -95,6 +163,7 @@ object Store {
                 put("host", s.host)
                 put("ports", JSONArray(s.ports))
                 put("ping", s.ping)
+                put("checks", JSONArray().apply { s.checks.forEach { put(it.toJson()) } })
             })
         }
         prefs(ctx).edit().putString("servers", arr.toString()).apply()
