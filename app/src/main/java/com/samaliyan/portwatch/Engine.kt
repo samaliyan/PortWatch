@@ -64,12 +64,18 @@ object Engine {
             return@withContext
         }
         mark(wanted, +1)
+        var waiting = serverId == null
         try {
             mutex.withLock {
-                if (serverId == null) waitingFull.decrementAndGet()
+                if (waiting) {
+                    waitingFull.decrementAndGet()
+                    waiting = false
+                }
                 round(app, serverId)
             }
         } finally {
+            // Cancelled while waiting for the lock: it no longer waits, or every later full round would be dropped.
+            if (waiting) waitingFull.decrementAndGet()
             mark(wanted, -1)
         }
     }
@@ -156,7 +162,9 @@ object Engine {
             } else {
                 // Counts as down only after enough failed rounds in a row; the outage starts at the first one.
                 val before = Store.failures(app, r.key)
-                val counted = before > 0 && r.time - Store.lastFailure(app, r.key) < MIN_FAIL_GAP_MS
+                // Never longer than half the interval, so short intervals still count every round.
+                val gap = minOf(MIN_FAIL_GAP_MS, settings.intervalSec * 500L)
+                val counted = before > 0 && r.time - Store.lastFailure(app, r.key) < gap
                 val fails = if (counted) before else before + 1
                 val since = if (fails == 1 && !counted) r.time else Store.failingSince(app, r.key).takeIf { it > 0 } ?: r.time
                 if (!counted) Store.setFailures(app, r.key, fails, since, r.time)
@@ -196,7 +204,8 @@ object Engine {
             val s = current[id] ?: continue
             // Only checks that were reported down keep the server down; a first failure below the limit does not.
             val stillDown = Live.results.value.values.any {
-                it.serverId == id && !it.ok && !it.skipped && Store.lastState(app, it.key) == false
+                // A paused check ("no internet") keeps its last state: still down if it was down.
+                it.serverId == id && !it.ok && Store.lastState(app, it.key) == false
             }
             if (stillDown) continue
             val alerted = Store.lastAlert(app, id) > 0

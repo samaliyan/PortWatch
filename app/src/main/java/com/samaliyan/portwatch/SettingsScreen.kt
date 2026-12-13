@@ -97,8 +97,7 @@ fun SettingsScreen(onShowUpdate: () -> Unit) {
                 try {
                     val bytes = ctx.contentResolver.openInputStream(uri)?.use { s ->
                         // A server list is a few kB; a huge file is something else and would exhaust memory.
-                        val b = s.readNBytes(5_000_001)
-                        if (b.size > 5_000_000) return@withContext t("This is not a PortWatch file") else b
+                        readAtMost(s, 5_000_000) ?: return@withContext t("This is not a PortWatch file")
                     } ?: return@withContext t("Could not read the file")
                     val text = bytes.toString(Charsets.UTF_8)
                     val arr = text.trim().let { s -> if (s.startsWith("{")) JSONObject(s).optJSONArray("servers")?.toString() else s }
@@ -628,4 +627,16 @@ private fun ActionRow(title: String, text: String, onClick: () -> Unit) {
         supportingContent = { Text(text) },
         modifier = Modifier.clickable(onClick = onClick),
     ) { Text(title) }
+}
+
+/** The whole stream, or null if it is longer than [limit] bytes. (InputStream.readNBytes needs Android 13.) */
+fun readAtMost(input: java.io.InputStream, limit: Int): ByteArray? {
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(16 * 1024)
+    while (true) {
+        val n = input.read(buf)
+        if (n < 0) return out.toByteArray()
+        out.write(buf, 0, n)
+        if (out.size() > limit) return null
+    }
 }

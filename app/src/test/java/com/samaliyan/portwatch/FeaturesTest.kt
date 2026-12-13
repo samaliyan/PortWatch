@@ -305,3 +305,11 @@ class AuditFixesTest {
         assertTrue(Format.at(now + 24 * 3_600_000L, now).length > 5)
     }
 }
+
+class ReadLimitTest {
+    @Test fun readAtMost() {
+        assertEquals(3, readAtMost(java.io.ByteArrayInputStream(byteArrayOf(1, 2, 3)), 3)!!.size)
+        assertNull(readAtMost(java.io.ByteArrayInputStream(ByteArray(40_000)), 39_999))
+        assertEquals(0, readAtMost(java.io.ByteArrayInputStream(ByteArray(0)), 10)!!.size)
+    }
+}

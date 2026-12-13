@@ -52,6 +52,7 @@ object Remote {
                 block()
                 return
             } catch (e: RetryLater) {
+                if (attempt == 3) return
                 delay(e.seconds.coerceIn(1, 60) * 1000L)
             } catch (_: RemoteError) {
                 return // Wrong token, chat or address: trying again cannot help.
