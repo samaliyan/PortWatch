@@ -101,6 +101,27 @@ class ScreenshotTest {
     @Test fun settings() = paparazzi.snapshot { Host { SettingsScreen {} } }
     @Test fun history_empty() = paparazzi.snapshot { Host { HistoryScreen() } }
 
+    /** Made-up day of response times: a slow hour, a gap with no checks, and an outage. */
+    private fun chartData(): List<Bucket> {
+        val step = StatRange.Day.bucket
+        val first = (now - StatRange.Day.ms) / step * step
+        return (0 until 96).mapNotNull { i ->
+            val t = first + i * step
+            when (i) {
+                in 30..33 -> null // phone was off
+                in 60..62 -> Bucket(t, 15, 2, 900)
+                else -> Bucket(t, 15, 15, 40L + (i % 7) * 6 + if (i in 45..50) 300 else 0)
+            }
+        }
+    }
+
+    @Test fun chart() = paparazzi.snapshot { Host { ResponseChart(chartData(), StatRange.Day, now) } }
+
+    @Test fun fa_chart() {
+        Lang.setting = Language.Persian
+        paparazzi.snapshot { Host(dark = true) { ResponseChart(chartData(), StatRange.Day, now) } }
+    }
+
     @Test fun servers_no_internet() {
         Live.net.value = NetState.NoInternet
         paparazzi.snapshot { Host { ServersScreen(SnackbarHostState(), {}, {}, {}) } }

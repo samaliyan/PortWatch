@@ -318,7 +318,7 @@ private fun UptimeRow(uptime: Map<StatRange, Pair<Int, Int>>?) {
  * red where a check failed, faint where nothing was checked.
  */
 @Composable
-private fun ResponseChart(series: List<Bucket>?, range: StatRange, now: Long) {
+internal fun ResponseChart(series: List<Bucket>?, range: StatRange, now: Long) {
     val cs = MaterialTheme.colorScheme
     val line = cs.primary
     val grid = cs.outlineVariant
