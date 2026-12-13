@@ -16,6 +16,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Latest Google Maven versions (temporary)
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          for a in com/android/tools/build/gradle androidx/compose/compose-bom androidx/core/core-ktx androidx/activity/activity-compose androidx/compose/material3/material3 androidx/compose/ui/ui androidx/compose/material/material-icons-core; do
+            v=$(curl -s "https://dl.google.com/android/maven2/$a/maven-metadata.xml" | grep -o '<version>[^<]*</version>' | sed 's/<[^>]*>//g' | grep -viE 'alpha|beta|rc|dev' | tail -4 | tr '\n' ' ')
+            echo "VER $a: $v"
+          done
+          ls "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools" | sed 's/^/SDK /'
+          exit 1
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
