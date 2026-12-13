@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -15,8 +17,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
@@ -44,7 +44,7 @@ fun SettingsScreen(onShowUpdate: () -> Unit) {
     val monitoring by Live.monitoring.collectAsState()
     val servers by Live.servers.collectAsState()
     val update by Live.update.collectAsState()
-    val lang by Lang.setting.collectAsState()
+    val lang = Lang.setting
     val tick by Resumed.tick.collectAsState()
     val toggle = rememberMonitorToggle()
 
@@ -512,7 +512,7 @@ private fun RemoteDialog(
 
 @Composable
 private fun TelegramDialog(current: RemoteSettings, onDismiss: () -> Unit, onSave: (RemoteSettings) -> Unit) {
-    var token by rememberSaveable { mutableStateOf(current.telegramToken) }
+    val tokenState = rememberTextFieldState(current.telegramToken)
     var chat by rememberSaveable { mutableStateOf(current.telegramChat) }
     var show by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -520,7 +520,7 @@ private fun TelegramDialog(current: RemoteSettings, onDismiss: () -> Unit, onSav
         title = t("Telegram alerts"),
         on = current.telegramOn,
         build = {
-            val tk = token.trim()
+            val tk = tokenState.text.toString().trim()
             val ch = Input.digits(chat).trim()
             when {
                 !TELEGRAM_TOKEN.matches(tk) -> { error = t("The token looks like 123456789:AAE… (from @BotFather)."); null }
@@ -536,11 +536,11 @@ private fun TelegramDialog(current: RemoteSettings, onDismiss: () -> Unit, onSav
             t("1. In Telegram, create a bot with @BotFather and copy its token.\n2. Send any message to your bot.\n3. Find your chat id, for example with @userinfobot.\nThe token stays on this phone and is never exported."),
             style = MaterialTheme.typography.bodyMedium,
         )
-        OutlinedTextField(
-            token, { token = it; error = null }, label = { Text(t("Bot token")) }, singleLine = true,
-            visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
+        LaunchedEffect(tokenState.text) { error = null }
+        OutlinedSecureTextField(
+            tokenState, label = { Text(t("Bot token")) },
+            textObfuscationMode = if (show) TextObfuscationMode.Visible else TextObfuscationMode.RevealLastTyped,
             trailingIcon = { TextButton(onClick = { show = !show }) { Text(if (show) t("Hide") else t("Show")) } },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
             modifier = Modifier.fillMaxWidth(),
         )
         OutlinedTextField(

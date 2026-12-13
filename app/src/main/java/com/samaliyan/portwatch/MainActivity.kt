@@ -34,11 +34,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) handleIntent(intent)
         Updater.autoCheck(this)
-        setContent {
-            // A new language rebuilds every screen, so all texts change at once.
-            val lang by Lang.setting.collectAsState()
-            key(lang) { AppTheme { App() } }
-        }
+        setContent { AppTheme { App() } }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -222,7 +218,7 @@ fun ImportDialog(list: List<Server>) {
                     Column {
                         Text(s.name, style = MaterialTheme.typography.bodyLarge)
                         Text(
-                            s.host + " · " + s.targets().joinToString(t(", ")) { Tr.label(it.label) },
+                            Tr.join(s.host, s.targets().joinToString(t(", ")) { Tr.iso(Tr.label(it.label)) }),
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }

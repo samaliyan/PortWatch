@@ -12,7 +12,7 @@ import java.io.File
 
 class TranslationTest {
     @After fun reset() {
-        Lang.setting.value = Language.System
+        Lang.setting = Language.System
     }
 
     /** Every t("…") and en("…") text in the app must have a Persian entry, and no key may be built with "$". */
@@ -49,11 +49,14 @@ class TranslationTest {
         assertEquals("50% loss", Tr.format("%d%% loss", false, 50))
         assertEquals("۳ از ۵", Tr.format("%d از %d", true, 3, 5))
         // Only numbers get Persian digits; names and hosts stay as written.
-        assertEquals("web1 ۱۲", Tr.format("%s %d", true, "web1", 12))
+        // Names are isolated so a Latin name does not reorder a Persian sentence.
+        assertEquals("\u2068web1\u2069 ۱۲", Tr.format("%s %d", true, "web1", 12))
+        assertEquals("web1 is down", Tr.format("%s is down", false, "web1"))
+        assertEquals("\u2068وب\u2069 is down", Tr.format("%s is down", false, "وب"))
     }
 
     @Test fun persian() {
-        Lang.setting.value = Language.Persian
+        Lang.setting = Language.Persian
         assertEquals("تاریخچه", t("History"))
         assertEquals("پورت ۲۲", Tr.label("Port 22"))
         assertEquals("پینگ", Tr.label("Ping"))
@@ -63,7 +66,7 @@ class TranslationTest {
         assertEquals("پاسخ داد · ۲۵% گم‌شده", Tr.detail("Reply · 25% loss"))
         assertEquals("200 OK", Tr.detail("200 OK"))
         assertEquals("۹۹٫۵٪", Format.percent(199, 200))
-        Lang.setting.value = Language.English
+        Lang.setting = Language.English
         assertEquals("History", t("History"))
         assertEquals("Port 22", Tr.label("Port 22"))
         assertEquals("Slow: 2500 ms", Tr.detail("Slow: 2500 ms"))
@@ -241,11 +244,11 @@ class ShareTest {
 
 class SummaryTest {
     @After fun reset() {
-        Lang.setting.value = Language.System
+        Lang.setting = Language.System
     }
 
     @Test fun headlines() {
-        Lang.setting.value = Language.English
+        Lang.setting = Language.English
         val a = Server(id = "a", name = "A", host = "h", ports = listOf(22), ping = false)
         val b = a.copy(id = "b")
         val down = mapOf(CheckResult("a", "A", Probe(Proto.TCP, 22), false, null, "").let { it.key to it })

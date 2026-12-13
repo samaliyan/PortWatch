@@ -303,8 +303,7 @@ private fun ServerCard(
                         }
                     }
                     Text(
-                        listOfNotNull(server.host, server.group.ifBlank { null }, newest?.let { Format.ago(it, now) })
-                            .joinToString(" · "),
+                        Tr.join(server.host, server.group, newest?.let { Format.ago(it, now) }),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -333,9 +332,9 @@ fun TargetChip(t: Probe, r: CheckResult?) {
     val label = Tr.label(t.label)
     val text = when {
         r == null -> label
-        h == Health.Up && r.ms != null -> label + " · " + t("%d ms", r.ms)
+        h == Health.Up && r.ms != null -> Tr.join(label, t("%d ms", r.ms))
         h == Health.Up -> label
-        else -> label + " · " + Tr.detail(r.detail)
+        else -> Tr.join(label, Tr.detail(r.detail))
     }
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHighest,

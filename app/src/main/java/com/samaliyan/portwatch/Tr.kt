@@ -1,6 +1,8 @@
 package com.samaliyan.portwatch
 
-import kotlinx.coroutines.flow.MutableStateFlow
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import java.util.Locale
 
 /** App language. [System] follows the phone. */
@@ -20,10 +22,11 @@ enum class Language(val code: String) {
  * the widget and unit tests, and the language can change without restarting the app.
  */
 object Lang {
-    val setting = MutableStateFlow(Language.System)
+    /** Snapshot state: every composable that shows a text recomposes when the language changes. */
+    var setting by mutableStateOf(Language.System)
 
     val isFa: Boolean
-        get() = when (setting.value) {
+        get() = when (setting) {
             Language.Persian -> true
             Language.English -> false
             Language.System -> Locale.getDefault().language.let { it == "fa" || it == "per" }
@@ -42,6 +45,21 @@ fun faDigits(s: String): String = buildString(s.length) {
 fun t(key: String, vararg args: Any?): String = Tr.format(if (Lang.isFa) Fa.strings[key] ?: key else key, Lang.isFa, *args)
 
 object Tr {
+    /**
+     * In Persian, wraps a piece that may be Latin (a name, a host) in a Unicode isolate, so it does not
+     * turn the line left to right or pull a neighbouring number to its side.
+     */
+    fun iso(s: String): String = if (s.isNotEmpty() && (Lang.isFa || s.any(::isRtl))) wrap(s) else s
+
+    private fun wrap(s: String) = "\u2068" + s + "\u2069"
+
+    private fun isRtl(c: Char) = Character.getDirectionality(c).let {
+        it == Character.DIRECTIONALITY_RIGHT_TO_LEFT || it == Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC
+    }
+
+    /** "a · b · c", each piece isolated in Persian. Empty pieces are left out. */
+    fun join(vararg parts: String?): String = parts.filter { !it.isNullOrEmpty() }.joinToString(" · ") { iso(it!!) }
+
     fun format(template: String, fa: Boolean, vararg args: Any?): String {
         if (args.isEmpty()) return template.replace("%%", "%")
         val out = StringBuilder(template.length + 16)
@@ -54,7 +72,14 @@ object Tr {
                     's', 'd' -> {
                         val a = args.getOrNull(n++)
                         val text = a?.toString() ?: ""
-                        out.append(if (fa && a is Number) faDigits(text) else text)
+                        out.append(
+                            when {
+                                text.isEmpty() -> text
+                                fa && a is Number -> faDigits(text)
+                                fa || text.any(::isRtl) -> wrap(text)
+                                else -> text
+                            }
+                        )
                         i += 2
                         continue
                     }

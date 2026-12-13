@@ -330,7 +330,7 @@ object Store {
     @Synchronized
     fun init(ctx: Context) {
         val p = prefs(ctx)
-        Lang.setting.value = Language.of(p.getString("lang", null))
+        Lang.setting = Language.of(p.getString("lang", null))
         val raw = p.getString("servers", null)
         val list = ServerJson.decode(raw)
         if (list.broken || list.lost > 0) {
@@ -431,7 +431,7 @@ object Store {
 
     fun setLanguage(ctx: Context, l: Language) {
         prefs(ctx).edit().putString("lang", l.code).apply()
-        Lang.setting.value = l
+        Lang.setting = l
         // Channel names and the widget are drawn outside the app's screens.
         Notifier.ensureChannels(ctx)
         Widgets.update(ctx)

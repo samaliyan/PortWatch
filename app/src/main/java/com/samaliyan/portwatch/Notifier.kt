@@ -13,7 +13,6 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
-import androidx.core.text.BidiFormatter
 
 object Notifier {
     const val CH_MONITOR = "monitor"
@@ -23,10 +22,9 @@ object Notifier {
     private const val PAUSED_ID = 2
     const val EXTRA_SERVER = "server"
 
-    private val bidi: BidiFormatter get() = BidiFormatter.getInstance()
 
     /** User text (server names) may be Persian: isolate it so mixed-direction text stays in order. */
-    private fun iso(s: String) = bidi.unicodeWrap(s)
+    private fun iso(s: String) = Tr.iso(s)
 
     fun ensureChannels(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
@@ -118,7 +116,7 @@ object Notifier {
      * still down. [silent]: quiet hours, no sound or vibration.
      */
     fun down(ctx: Context, s: Server, downs: List<CheckResult>, silent: Boolean = false, downFor: Long? = null) {
-        val text = downs.joinToString("\n") { "${Tr.label(it.target.label)}: ${Tr.detail(it.detail)}" }
+        val text = downs.joinToString("\n") { "${Tr.iso(Tr.label(it.target.label))}: ${Tr.detail(it.detail)}" }
         val title = if (downFor != null) t("%s is still down (%s)", iso(s.name), Format.duration(downFor))
         else t("%s is down", iso(s.name))
         post(ctx, serverNotifId(s.id), CH_ALERTS, title, text, NotificationCompat.PRIORITY_HIGH, s.id, silent)
@@ -131,7 +129,7 @@ object Notifier {
 
     fun warning(ctx: Context, r: CheckResult, silent: Boolean = false) = post(
         ctx, ("warn|" + r.key).hashCode(), CH_WARNINGS,
-        "${iso(r.serverName)}: ${Tr.label(r.target.label)}", Tr.detail(r.detail), NotificationCompat.PRIORITY_DEFAULT, r.serverId, silent,
+        "${iso(r.serverName)}: ${iso(Tr.label(r.target.label))}", Tr.detail(r.detail), NotificationCompat.PRIORITY_DEFAULT, r.serverId, silent,
     )
 
     fun paused(ctx: Context) = post(

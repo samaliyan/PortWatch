@@ -162,7 +162,7 @@ fun DetailScreen(serverId: String, onBack: () -> Unit, onEdit: () -> Unit, onDel
                         Text(health.label, style = MaterialTheme.typography.headlineSmall, color = healthColor(health), fontWeight = FontWeight.SemiBold)
                         SelectionContainer {
                             Text(
-                                listOfNotNull(server.host, server.group.ifBlank { null }).joinToString(" · "),
+                                Tr.join(server.host, server.group),
                                 style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
@@ -203,11 +203,11 @@ fun DetailScreen(serverId: String, onBack: () -> Unit, onEdit: () -> Unit, onDel
                         Text(
                             when {
                                 r == null -> t("Not checked yet")
-                                else -> listOfNotNull(
+                                else -> Tr.join(
                                     Tr.detail(r.detail),
                                     r.jitter?.takeIf { r.ok }?.let { t("jitter %d ms", it) },
                                     Format.ago(r.time, now),
-                                ).joinToString(" · ")
+                                )
                             },
                             color = if (h == Health.Down || h == Health.Warn) healthColor(h) else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -335,10 +335,10 @@ private fun ResponseChart(series: List<Bucket>?, range: StatRange, now: Long) {
     val summary = when {
         series == null -> ""
         data.isEmpty() -> t("No data for this range yet.")
-        else -> listOfNotNull(
+        else -> Tr.join(
             avg?.let { t("Average %d ms", it) },
             if (failures == 0) t("no failed checks") else t("%d failed checks", failures),
-        ).joinToString(" · ")
+        )
     }
 
     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -468,7 +468,7 @@ fun OutageRow(o: Outage, now: Long, showServer: Boolean) {
         },
     ) {
         Text(
-            if (showServer) o.serverName + " · " + Tr.label(o.target) else Tr.label(o.target),
+            if (showServer) Tr.join(o.serverName, Tr.label(o.target)) else Tr.label(o.target),
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
     }

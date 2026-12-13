@@ -80,7 +80,7 @@ object Widgets {
                 info,
                 when {
                     srv.isMuted(now) -> t("Muted")
-                    down.isNotEmpty() -> Tr.label(down.first().target.label) + ": " + Tr.detail(down.first().detail)
+                    down.isNotEmpty() -> Tr.iso(Tr.label(down.first().target.label)) + ": " + Tr.detail(down.first().detail)
                     else -> h.label
                 }
             )

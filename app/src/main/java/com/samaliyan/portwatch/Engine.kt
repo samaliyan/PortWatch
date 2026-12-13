@@ -138,7 +138,11 @@ object Engine {
                 if (r.warn) warnings += r
             }
         }
-        runCatching { db.addSamples(valid) }
+        try {
+            db.addSamples(valid)
+        } catch (_: Exception) {
+            // Stats are a convenience; a full disk must not stop alerts.
+        }
 
         commit(app, valid, servers, fullRound = serverId == null)
         if (historyChanged) Live.historyVersion.update { it + 1 }
@@ -262,7 +266,12 @@ object Engine {
         Live.results.update { m -> m.filterKeys { !it.startsWith("${s.id}|") } }
         Store.saveResults(app, Live.results.value)
         Notifier.cancelServer(app, s.id)
-        AppScope.launch(Dispatchers.IO) { runCatching { HistoryDb.get(app).deleteStats(s.id) } }
+        AppScope.launch(Dispatchers.IO) {
+            try {
+                HistoryDb.get(app).deleteStats(s.id)
+            } catch (_: Exception) {
+            }
+        }
         Widgets.update(app)
     }
 }

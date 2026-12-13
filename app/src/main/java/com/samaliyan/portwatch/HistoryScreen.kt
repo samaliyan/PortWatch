@@ -101,14 +101,14 @@ fun HistoryScreen() {
                                     leadingContent = { StatusIcon(h, 22.dp) },
                                     supportingContent = {
                                         Text(
-                                            (if (e.ok) t("Up") else t("Down")) + " · " + Tr.detail(e.detail),
+                                            Tr.join(if (e.ok) t("Up") else t("Down"), Tr.detail(e.detail)),
                                             color = if (e.ok) MaterialTheme.colorScheme.onSurfaceVariant else healthColor(Health.Down),
                                         )
                                     },
                                     trailingContent = {
                                         Text(Format.clockSec(e.time), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     },
-                                ) { Text(e.serverName + " · " + Tr.label(e.target), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                ) { Text(Tr.join(e.serverName, Tr.label(e.target)), maxLines = 1, overflow = TextOverflow.Ellipsis) }
                             }
                         }
                     }

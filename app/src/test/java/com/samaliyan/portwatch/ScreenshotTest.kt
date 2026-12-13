@@ -57,12 +57,12 @@ class ScreenshotTest {
         Live.net.value = NetState.Normal
         Live.checking.value = emptySet()
         Live.update.value = null
-        Lang.setting.value = Language.English
+        Lang.setting = Language.English
     }
 
     @After
     fun reset() {
-        Lang.setting.value = Language.System
+        Lang.setting = Language.System
     }
 
     @Composable
@@ -107,22 +107,22 @@ class ScreenshotTest {
     }
 
     @Test fun fa_servers() {
-        Lang.setting.value = Language.Persian
+        Lang.setting = Language.Persian
         paparazzi.snapshot { Host { App() } }
     }
 
     @Test fun fa_detail() {
-        Lang.setting.value = Language.Persian
+        Lang.setting = Language.Persian
         paparazzi.snapshot { Host(dark = true) { DetailScreen("w", {}, {}, {}) } }
     }
 
     @Test fun fa_settings() {
-        Lang.setting.value = Language.Persian
+        Lang.setting = Language.Persian
         paparazzi.snapshot { Host { SettingsScreen {} } }
     }
 
     @Test fun fa_editor() {
-        Lang.setting.value = Language.Persian
+        Lang.setting = Language.Persian
         paparazzi.snapshot { Host { EditorScreen("w", {}, {}) } }
     }
 }

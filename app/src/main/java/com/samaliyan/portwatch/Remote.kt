@@ -42,7 +42,11 @@ object Remote {
             block()
         } catch (_: Exception) {
             delay(5_000)
-            runCatching(block)
+            try {
+                block()
+            } catch (_: Exception) {
+                // Given up: the alert is still on the phone.
+            }
         }
     }
 
@@ -110,7 +114,7 @@ object Remote {
             }
         )
         append("\n").append(s.host)
-        for (c in checks) append("\n• ").append(Tr.label(c.target.label)).append(": ").append(Tr.detail(c.detail))
+        for (c in checks) append("\n• ").append(Tr.iso(Tr.label(c.target.label))).append(": ").append(Tr.detail(c.detail))
     }
 
     /** The alert for a webhook. Field names and values are English, for scripts. Pure, unit tested. */
